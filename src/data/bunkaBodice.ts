@@ -1,932 +1,752 @@
-import type { BodyParams, PatternDraft, PatternShape } from '../types/pattern';
+import type {
+  BodyParams,
+  PatternDimensionLabel,
+  PatternDraft,
+  PatternPathShape,
+  PatternPointMarker,
+  PatternShape,
+  PatternTextAnnotation,
+} from '../types/pattern';
+import {
+  WAIST_DART_RATIO,
+  computeBodiceGeometry,
+  segsToPath,
+  type Pt,
+  type WaistDartKey,
+} from './bunkaBodiceGeometry';
 
 const fmt = (n: number, digits = 1): string => n.toFixed(digits);
-const degToRad = (deg: number): number => (deg * Math.PI) / 180;
+const f2 = (n: number): string => n.toFixed(2);
+const L = (...pts: Pt[]): string =>
+  pts.map((p, i) => `${i === 0 ? 'M' : 'L'} ${f2(p.x)} ${f2(p.y)}`).join(' ');
 
-/**
- * 繪製標準直角符號（L 型小角）
- */
-function rightAnglePath(
-  cx: number,
-  cy: number,
-  dirX: number,
-  dirY: number,
-  size = 0.85,
-): string {
-  const p1x = cx + dirX * size;
-  const p1y = cy;
-  const p2x = cx + dirX * size;
-  const p2y = cy + dirY * size;
-  const p3x = cx;
-  const p3y = cy + dirY * size;
-  return `M ${fmt(p1x, 2)} ${fmt(p1y, 2)} L ${fmt(p2x, 2)} ${fmt(p2y, 2)} L ${fmt(p3x, 2)} ${fmt(p3y, 2)}`;
+/** 直角記號（L 型小角） */
+function rightAngle(cx: number, cy: number, dirX: number, dirY: number, size = 0.9): string {
+  return L(
+    { x: cx + dirX * size, y: cy },
+    { x: cx + dirX * size, y: cy + dirY * size },
+    { x: cx, y: cy + dirY * size },
+  );
 }
 
+type PathOpts = Partial<Omit<PatternPathShape, 'kind' | 'id' | 'd' | 'role'>>;
+const path = (
+  id: string,
+  d: string,
+  role: PatternPathShape['role'],
+  opts: PathOpts = {},
+): PatternPathShape => ({ kind: 'path', id, d, role, ...opts });
+
+type PointOpts = Partial<Omit<PatternPointMarker, 'kind' | 'id' | 'x' | 'y' | 'label'>>;
+const point = (id: string, p: Pt, label: string, opts: PointOpts = {}): PatternPointMarker => ({
+  kind: 'point',
+  id,
+  x: p.x,
+  y: p.y,
+  label,
+  ...opts,
+});
+
+type DimOpts = Partial<Omit<PatternDimensionLabel, 'kind' | 'id' | 'x1' | 'y1' | 'x2' | 'y2' | 'text'>>;
+const dim = (id: string, p1: Pt, p2: Pt, text: string, opts: DimOpts = {}): PatternDimensionLabel => ({
+  kind: 'dimension',
+  id,
+  x1: p1.x,
+  y1: p1.y,
+  x2: p2.x,
+  y2: p2.y,
+  text,
+  ...opts,
+});
+
+type TextOpts = Partial<Omit<PatternTextAnnotation, 'kind' | 'id' | 'x' | 'y' | 'text'>>;
+const text = (id: string, p: Pt, content: string, opts: TextOpts = {}): PatternTextAnnotation => ({
+  kind: 'text',
+  id,
+  x: p.x,
+  y: p.y,
+  text: content,
+  ...opts,
+});
+
+const DASH = '0.7 0.5';
+
 /**
- * 嚴格採用日本「新文化式（第 8 代／2000 年改版）成人女子用上衣原型」官方公式
- * 所有座標單位皆為公分（cm），由 (B, BL, W) 即時推導：
- *   - 後中心線 CB：x = 0
- *   - 前中心線 CF：x = B/2 + 6
- *   - 後上平線（BNP 基準）：y = 0
- *   - 腰圍線 WL：y = BL
- *   - 胸圍線 BL_line：y = B/12 + 13.7
- *   - 前上平線：y = BL_line - (B/5 + 8.3)
+ * 新文化式（第 8 代）成人女子用上衣原型 —— 製圖教學步驟
+ * 幾何計算全部在 bunkaBodiceGeometry.ts，這裡只負責「畫的順序」與「解說」。
  */
 export function buildNewBunkaBodice(params: BodyParams): PatternDraft {
-  const B = params.B;
-  const BL = params.BL;
-  const W = params.W;
+  const g = computeBodiceGeometry(params);
+  const { B, BL: backLength, W } = params;
+  const {
+    bodyWidth: TW,
+    bustLineY: yBL,
+    backWidth,
+    frontTopY: yTop,
+    chestLineX,
+    gLineY,
+    sideX,
+    A,
+    Bpt,
+    C,
+    D,
+    E,
+    F,
+    G,
+    BP,
+    sidePoint,
+    frontSNP,
+    FNP,
+    backSNP,
+    frontSP,
+    backSP,
+  } = g;
+  const WLy = backLength;
 
-  // === 核心尺寸計算 ===
-  const totalW = B / 2 + 6; // 原型總寬（整圈胸圍含 12cm 鬆份）
-  const ahDepthBack = B / 12 + 13.7; // 後片袖窿深（BNP 至胸圍線）
-  const frontHeight = B / 5 + 8.3; // 前上平線高度（胸圍線向上）
-  const yFrontTop = ahDepthBack - frontHeight; // 相對於 BNP (y=0) 的前上平線座標
+  // === 腰褶 ===
+  const dartKeys = Object.keys(WAIST_DART_RATIO) as WaistDartKey[];
+  const dartOrder: WaistDartKey[] = ['f', 'e', 'd', 'c', 'b', 'a'];
+  const waistDartShapes: PatternShape[] = [];
+  dartOrder.forEach((key, i) => {
+    const d = g.waistDarts[key];
+    const main = key === 'd' || key === 'a';
+    const delay = 0.1 + i * 0.32;
+    const top = { x: d.x, y: d.topY };
+    if (key === 'f') {
+      // 後中心：只向前側收
+      waistDartShapes.push(
+        path('waist-dart-f', L(top, { x: d.width, y: WLy }), 'dart', {
+          accent: 'indigo',
+          delay,
+          duration: 0.5,
+        }),
+      );
+    } else {
+      const hw = d.width / 2;
+      waistDartShapes.push(
+        path(
+          `waist-dart-${key}`,
+          `${L({ x: d.x - hw, y: WLy }, top, { x: d.x + hw, y: WLy })}`,
+          'dart',
+          {
+            accent: main ? 'amber' : 'indigo',
+            delay,
+            duration: 0.55,
+            fill: main ? 'rgba(217, 119, 6, 0.12)' : 'rgba(79, 70, 229, 0.08)',
+          },
+        ),
+      );
+    }
+    waistDartShapes.push(
+      text(
+        `lbl-dart-${key}`,
+        { x: key === 'f' ? d.width + 0.4 : d.x, y: WLy + 1.7 },
+        `${key} ${fmt(d.width)}`,
+        {
+          anchor: key === 'f' ? 'start' : 'middle',
+          accent: main ? 'amber' : 'indigo',
+          weight: main ? 'semibold' : 'medium',
+          delay: delay + 0.3,
+          persist: true,
+        },
+      ),
+    );
+  });
 
-  const backW = B / 8 + 7.4; // 後背寬（自 CB 向右）
-  const frontW = B / 8 + 6.2; // 前胸寬（自 CF 向左）
-  const xFrontW = totalW - frontW; // 胸寬線 x 座標
-  const armscyeW = totalW - backW - frontW; // 夾寬（袖襱寬度）
-  const xSide = (backW + xFrontW) / 2; // 脇邊線（夾寬中點）
+  const dartList = dartKeys
+    .map((k) => `${k}(${Math.round(WAIST_DART_RATIO[k] * 100)}%)＝${fmt(g.waistDarts[k].width)}`)
+    .join('、');
 
-  // 前後領圍
-  const frontNeckW = B / 24 + 3.4; // 前領寬
-  const frontNeckD = frontNeckW + 0.5; // 前領深
-  const backNeckW = frontNeckW + 0.2; // 後領寬
-  const backNeckD = backNeckW / 3; // 後領高（向上）
+  // === 畫布範圍 ===
+  const minX = -7.5;
+  const minY = Math.min(yTop, backSNP.y) - 4.5;
+  const width = TW + 15.5;
+  const height = WLy - minY + 6.5;
 
-  const bnp = { x: 0, y: 0 };
-  const backSNP = { x: backNeckW, y: -backNeckD };
-  const frontSNP = { x: totalW - frontNeckW, y: yFrontTop };
-  const fnp = { x: totalW, y: yFrontTop + frontNeckD };
-  const neckRiseDiff = -frontSNP.y - -backSNP.y; // 前 SNP 比後 SNP 高出的平衡量
-
-  // 前後肩線角度與肩褶
-  const frontShoulderAngle = 22; // 度
-  const backShoulderAngle = 18; // 度
-  const backShoulderDartW = Math.max(0.4, B / 32 - 0.8);
-
-  // 前肩線：自 frontSNP 向下 22°，通過胸寬線後再延伸 1.8 cm
-  const cos22 = Math.cos(degToRad(frontShoulderAngle));
-  const sin22 = Math.sin(degToRad(frontShoulderAngle));
-  const frontShoulderToWidthLine = (frontSNP.x - xFrontW) / cos22;
-  const frontShoulderLen = frontShoulderToWidthLine + 1.8;
-  const frontSP = {
-    x: frontSNP.x - frontShoulderLen * cos22,
-    y: frontSNP.y + frontShoulderLen * sin22,
-  };
-
-  // 後肩線：自 backSNP 向下 18°，長度 = 前肩長 + 後肩褶寬
-  const cos18 = Math.cos(degToRad(backShoulderAngle));
-  const sin18 = Math.sin(degToRad(backShoulderAngle));
-  const backShoulderLen = frontShoulderLen + backShoulderDartW;
-  const backSP = {
-    x: backSNP.x + backShoulderLen * cos18,
-    y: backSNP.y + backShoulderLen * sin18,
-  };
-
-  // 後肩褶幾何（置於後肩線中點，長 8.0cm，略朝肩胛骨中央傾斜）
-  const bsdMid = {
-    x: (backSNP.x + backSP.x) / 2,
-    y: (backSNP.y + backSP.y) / 2,
-  };
-  const bsdHalf = backShoulderDartW / 2;
-  const bsdLegA = {
-    x: bsdMid.x - bsdHalf * cos18,
-    y: bsdMid.y - bsdHalf * sin18,
-  };
-  const bsdLegB = {
-    x: bsdMid.x + bsdHalf * cos18,
-    y: bsdMid.y + bsdHalf * sin18,
-  };
-  const bsdLen = 8.0;
-  // 向左下方傾斜約 12° 指向肩胛骨最隆起處
-  const bsdApex = {
-    x: bsdMid.x - bsdLen * Math.sin(degToRad(26)),
-    y: bsdMid.y + bsdLen * Math.cos(degToRad(26)),
-  };
-
-  // BP（胸高點）與袖襱胸褶
-  // 新文化式：前胸寬中點向 CF 側偏移 0.7 cm
-  const bpOffsetFromCF = frontW / 2 - 0.7;
-  const bp = {
-    x: totalW - bpOffsetFromCF,
-    y: ahDepthBack,
-  };
-  const chestDartDeg = Math.max(8, B / 4 - 2.5);
-  const chestDartWidthFormula = Math.max(1.2, B / 12 - 3.2);
-
-  // 胸褶置於前袖襱中段（胸寬線上），開口寬度依新文化式公式 B/12 - 3.2
-  // 並限制在袖襱垂直高 42% 以內，確保 B=72~112 各種尺寸皆維持平滑比例不越界
-  const dartCenterY = frontSP.y + (ahDepthBack - frontSP.y) * 0.56;
-  const actualDartW = Math.min(
-    chestDartWidthFormula,
-    (ahDepthBack - frontSP.y) * 0.42,
-  );
-  const dartTopEnd = { x: xFrontW, y: dartCenterY - actualDartW / 2 };
-  const dartBottomEnd = { x: xFrontW, y: dartCenterY + actualDartW / 2 };
-
-  // 前後領窩貝茲曲線（後領中心保持水平切線！）
-  const backNeckPath = [
-    `M ${fmt(bnp.x, 2)} ${fmt(bnp.y, 2)}`,
-    `C ${fmt(bnp.x + backNeckW * 0.48, 2)} ${fmt(bnp.y, 2)},`,
-    `${fmt(backSNP.x - backNeckW * 0.14, 2)} ${fmt(backSNP.y + backNeckD * 0.55, 2)},`,
-    `${fmt(backSNP.x, 2)} ${fmt(backSNP.y, 2)}`,
-  ].join(' ');
-
-  // 前領窩貝茲曲線（FNP 處保持水平切線，避免前領出現尖角）
-  const frontNeckPath = [
-    `M ${fmt(fnp.x, 2)} ${fmt(fnp.y, 2)}`,
-    `C ${fmt(fnp.x - frontNeckW * 0.46, 2)} ${fmt(fnp.y, 2)},`,
-    `${fmt(frontSNP.x + frontNeckW * 0.08, 2)} ${fmt(frontSNP.y + frontNeckD * 0.62, 2)},`,
-    `${fmt(frontSNP.x, 2)} ${fmt(frontSNP.y, 2)}`,
-  ].join(' ');
-
-  // 後袖襱弧線（自 backSP 經背寬切線區，以水平切線匯入腋下點 xSide, ahDepthBack）
-  const backArmholePath = [
-    `M ${fmt(backSP.x, 2)} ${fmt(backSP.y, 2)}`,
-    `C ${fmt(backSP.x - 1.1, 2)} ${fmt(backSP.y + (ahDepthBack - backSP.y) * 0.25, 2)},`,
-    `${fmt(backW - 0.15, 2)} ${fmt(ahDepthBack - (ahDepthBack - backSP.y) * 0.42, 2)},`,
-    `${fmt(backW + 0.1, 2)} ${fmt(ahDepthBack - (ahDepthBack - backSP.y) * 0.24, 2)}`,
-    `C ${fmt(backW + 0.45, 2)} ${fmt(ahDepthBack - 1.2, 2)},`,
-    `${fmt(xSide - armscyeW * 0.28, 2)} ${fmt(ahDepthBack, 2)},`,
-    `${fmt(xSide, 2)} ${fmt(ahDepthBack, 2)}`,
-  ].join(' ');
-
-  // 前袖襱弧線（上下兩段銜接胸褶，於腋下點保持水平切線）
-  const frontArmholeUpper = [
-    `M ${fmt(frontSP.x, 2)} ${fmt(frontSP.y, 2)}`,
-    `C ${fmt(frontSP.x + 0.85, 2)} ${fmt(frontSP.y + (dartTopEnd.y - frontSP.y) * 0.42, 2)},`,
-    `${fmt(xFrontW - 0.1, 2)} ${fmt(dartTopEnd.y - (dartTopEnd.y - frontSP.y) * 0.35, 2)},`,
-    `${fmt(dartTopEnd.x, 2)} ${fmt(dartTopEnd.y, 2)}`,
-  ].join(' ');
-
-  const frontArmholeLower = [
-    `M ${fmt(dartBottomEnd.x, 2)} ${fmt(dartBottomEnd.y, 2)}`,
-    `C ${fmt(xFrontW - 0.35, 2)} ${fmt(dartBottomEnd.y + (ahDepthBack - dartBottomEnd.y) * 0.48, 2)},`,
-    `${fmt(xSide + armscyeW * 0.28, 2)} ${fmt(ahDepthBack, 2)},`,
-    `${fmt(xSide, 2)} ${fmt(ahDepthBack, 2)}`,
-  ].join(' ');
-
-  // === 新文化式 6 道腰褶分配（a~f） ===
-  // 總腰褶量 = (B/2 + 6) - (W/2 + 3)
-  const rawTotalDart = totalW - (W / 2 + 3);
-  const totalWaistDart = Math.max(0, rawTotalDart);
-
-  const dartShares = {
-    a: totalWaistDart * 0.14, // 前主腰褶（BP 正下方）
-    b: totalWaistDart * 0.15, // 前側腰褶
-    c: totalWaistDart * 0.11, // 脇邊收腰（前後各分一半）
-    d: totalWaistDart * 0.35, // 後主腰褶
-    e: totalWaistDart * 0.18, // 後側腰褶
-    f: totalWaistDart * 0.07, // 後中心微收褶
-  };
-
-  // 腰褶 x 座標配置
-  const xDartF = 0; // 後中心收褶（f = 7%）
-  const xDartE = backW * 0.44; // 後背內側（e = 18%）
-  const xDartD = backW + armscyeW * 0.08; // 後側主褶（d = 35%）
-  const xDartC = xSide; // 脇邊（c = 11%）
-  const xDartB = xFrontW - armscyeW * 0.08; // 前側副褶（b = 15%）
-  const xDartA = bp.x; // BP 下方主褶（a = 14%）
-
-  // 構建腰褶路徑 helper
-  const makeFishDart = (xCenter: number, topY: number, width: number, bottomY: number): string => {
-    const hw = width / 2;
-    return `M ${fmt(xCenter, 2)} ${fmt(topY, 2)} L ${fmt(xCenter - hw, 2)} ${fmt(bottomY, 2)} L ${fmt(xCenter + hw, 2)} ${fmt(bottomY, 2)} Z`;
-  };
-
-  const waistDartShapes: PatternShape[] = [
-    // 後中心微收褶 f
-    {
-      kind: 'path',
-      id: 'waist-dart-f',
-      d: `M ${fmt(xDartF, 2)} ${fmt(ahDepthBack + 2, 2)} L ${fmt(xDartF + dartShares.f, 2)} ${fmt(BL, 2)}`,
-      role: 'dart',
-      accent: 'indigo',
-      delay: 0.05,
-      duration: 0.45,
-    },
-    // 後內側腰褶 e
-    {
-      kind: 'path',
-      id: 'waist-dart-e',
-      d: makeFishDart(xDartE, ahDepthBack + 2.5, dartShares.e, BL),
-      role: 'dart',
-      accent: 'indigo',
-      delay: 0.14,
-      duration: 0.5,
-      fill: 'rgba(79, 70, 229, 0.08)',
-    },
-    // 後主腰褶 d（佔比最大 35%）
-    {
-      kind: 'path',
-      id: 'waist-dart-d',
-      d: makeFishDart(xDartD, ahDepthBack + 1.5, dartShares.d, BL),
-      role: 'dart',
-      accent: 'amber',
-      delay: 0.24,
-      duration: 0.55,
-      fill: 'rgba(245, 158, 11, 0.12)',
-    },
-    // 脇邊收腰 c（11%，左右均分）
-    {
-      kind: 'path',
-      id: 'waist-dart-c-back',
-      d: `M ${fmt(xDartC, 2)} ${fmt(ahDepthBack, 2)} L ${fmt(xDartC - dartShares.c / 2, 2)} ${fmt(BL, 2)}`,
-      role: 'dart',
-      accent: 'indigo',
-      delay: 0.34,
-      duration: 0.45,
-    },
-    {
-      kind: 'path',
-      id: 'waist-dart-c-front',
-      d: `M ${fmt(xDartC, 2)} ${fmt(ahDepthBack, 2)} L ${fmt(xDartC + dartShares.c / 2, 2)} ${fmt(BL, 2)}`,
-      role: 'dart',
-      accent: 'indigo',
-      delay: 0.38,
-      duration: 0.45,
-    },
-    // 前側腰褶 b
-    {
-      kind: 'path',
-      id: 'waist-dart-b',
-      d: makeFishDart(xDartB, ahDepthBack + 2.5, dartShares.b, BL),
-      role: 'dart',
-      accent: 'indigo',
-      delay: 0.48,
-      duration: 0.5,
-      fill: 'rgba(79, 70, 229, 0.08)',
-    },
-    // 前主腰褶 a（自 BP 下方 2.5 cm 開始）
-    {
-      kind: 'path',
-      id: 'waist-dart-a',
-      d: makeFishDart(xDartA, bp.y + 2.5, dartShares.a, BL),
-      role: 'dart',
-      accent: 'amber',
-      delay: 0.58,
-      duration: 0.55,
-      fill: 'rgba(245, 158, 11, 0.12)',
-    },
-    // 褶量標籤
-    { kind: 'text', id: 'lbl-dart-f', x: dartShares.f + 0.3, y: BL + 1.9, text: `f:${fmt(dartShares.f)}`, size: 'sm', anchor: 'start', accent: 'slate', delay: 0.65 },
-    { kind: 'text', id: 'lbl-dart-e', x: xDartE, y: BL + 1.9, text: `e:${fmt(dartShares.e)}`, size: 'sm', anchor: 'middle', accent: 'indigo', delay: 0.7 },
-    { kind: 'text', id: 'lbl-dart-d', x: xDartD, y: BL + 1.9, text: `d:${fmt(dartShares.d)}`, size: 'sm', anchor: 'middle', accent: 'amber', weight: 'semibold', delay: 0.75 },
-    { kind: 'text', id: 'lbl-dart-c', x: xDartC, y: BL + 1.9, text: `c:${fmt(dartShares.c)}`, size: 'sm', anchor: 'middle', accent: 'indigo', delay: 0.8 },
-    { kind: 'text', id: 'lbl-dart-b', x: xDartB, y: BL + 1.9, text: `b:${fmt(dartShares.b)}`, size: 'sm', anchor: 'middle', accent: 'indigo', delay: 0.85 },
-    { kind: 'text', id: 'lbl-dart-a', x: xDartA, y: BL + 1.9, text: `a:${fmt(dartShares.a)}`, size: 'sm', anchor: 'middle', accent: 'amber', weight: 'semibold', delay: 0.9 },
-  ];
-
-  // === 畫布 ViewBox（留出充足標註邊距） ===
-  const minX = -6.5;
-  const minY = Math.min(yFrontTop, -backNeckD) - 5.5;
-  const width = totalW + 13.5;
-  const height = BL - minY + 7.5;
+  const totalAH = g.backArmholeLength + g.frontArmholeLength;
 
   return {
     viewBox: { minX, minY, width, height },
-    unitLabel: '新文化式 第 8 代（1 格 = 1 cm / 粗格 = 5 cm）',
+    unitLabel: '1 格 = 1 cm ／ 粗格 = 5 cm',
     summaryMetrics: [
-      { label: '原型總寬', formula: 'B/2 + 6', value: `${fmt(totalW)} cm` },
-      { label: '後袖窿深', formula: 'B/12 + 13.7', value: `${fmt(ahDepthBack)} cm` },
-      { label: '前上平線', formula: 'B/5 + 8.3', value: `${fmt(frontHeight)} cm` },
-      { label: '背寬 / 胸寬', formula: 'B/8+7.4 / B/8+6.2', value: `${fmt(backW)} / ${fmt(frontW)}` },
-      { label: '肩褶 / 胸褶角', formula: 'B/32-0.8 / B/4-2.5', value: `${fmt(backShoulderDartW)}cm / ${fmt(chestDartDeg)}°` },
-      { label: '總腰褶量', formula: '(B/2+6)-(W/2+3)', value: `${fmt(totalWaistDart)} cm` },
+      { label: '身寬', formula: 'B/2 + 6', value: `${fmt(TW)} cm` },
+      { label: '胸圍線深', formula: 'B/12 + 13.7', value: `${fmt(yBL)} cm` },
+      { label: '背寬', formula: 'B/8 + 7.4', value: `${fmt(backWidth)} cm` },
+      { label: '胸寬', formula: 'B/8 + 6.2', value: `${fmt(g.chestWidth)} cm` },
+      { label: '前上平線高', formula: 'B/5 + 8.3', value: `${fmt(g.frontRise)} cm` },
+      { label: '前領寬 ◎', formula: 'B/24 + 3.4', value: `${fmt(g.frontNeckWidth)} cm` },
+      { label: '胸褶角度', formula: 'B/4 − 2.5', value: `${fmt(g.bustDartAngle)}°` },
+      { label: '後肩褶', formula: 'B/32 − 0.8', value: `${fmt(g.shoulderDartWidth)} cm` },
+      { label: '總腰褶量', formula: '身寬 − (W/2 + 3)', value: `${fmt(g.waistDartTotal)} cm` },
+      { label: '袖襱長 AH（約）', formula: '後 AH + 前 AH', value: `${fmt(totalAH)} cm` },
     ],
     steps: [
-      // === 步驟 1 ===
+      // === 1 ===
       {
-        id: 'step-1-cb-baseline',
+        id: 'step-1-frame',
         stepNumber: 1,
-        title: '繪製後中心線 (CB) 與上基準線',
-        formula: 'CB 長度 = BL（背長）',
-        action: `自原點 BNP (0, 0) 垂直向下畫出後中心線 CB，長度為背長 ${fmt(BL)} cm；並自 BNP 向右水平引出上基準線（垂直角 90°）。`,
-        why: '在平面打版中，人體脊椎的後中心線（CB）是最穩定的垂直基準軸，與地面垂直的直角關係決定整件衣服的重心是否歪斜。若未先建立精準直角，後續肩線、胸圍線與腰線都會產生累積角度誤差，成衣穿起來會出現左右扭轉。',
-        proTip: '實際打版紙上，請用方格尺靠齊紙邊先畫垂直 CB 線，再畫出水平上基準線，並習慣在交點標上直角符號（∟）提醒自己已完成校正。',
+        title: '畫後中心線、腰圍線，定出身寬',
+        formula: '後中心線長 = 背長；身寬 = B/2 + 6',
+        action: `從 A 點（後頸點 BNP）垂直向下畫後中心線，長度是背長 ${fmt(backLength)} cm。在下端畫一條水平的腰圍線 (WL)，長度是身寬 ${fmt(B)}/2 + 6 = ${fmt(TW)} cm，終點就是前中心線的位置。`,
+        why: '原型畫的是「右半身」：左邊是後中心，右邊是前中心。身寬用 B/2 + 6，代表半身多留 6 cm、整圈多留 12 cm 的鬆份，這是手臂活動和呼吸需要的最少空間。先把這個直角框畫準，後面每一條線才不會歪。',
+        proTip: '紙上作業時，先用方格尺確認後中心線和腰圍線是 90°，在轉角畫上直角記號再往下做。框歪 1°，到肩線就會差好幾公釐。',
         shapes: [
-          {
-            kind: 'path',
-            id: 'cb-line',
-            d: `M 0 0 L 0 ${fmt(BL, 2)}`,
-            role: 'structure',
+          path('cb-line', L(A, { x: 0, y: WLy }), 'structure', { accent: 'indigo', duration: 0.8 }),
+          path('waist-line', L({ x: 0, y: WLy }, { x: TW, y: WLy }), 'structure', {
             accent: 'indigo',
-            duration: 0.7,
-          },
-          {
-            kind: 'path',
-            id: 'top-baseline',
-            d: `M 0 0 L ${fmt(totalW, 2)} 0`,
-            role: 'construction',
-            dashArray: '0.8 0.55',
-            accent: 'indigo',
-            delay: 0.35,
-            duration: 0.7,
-          },
-          {
-            kind: 'path',
-            id: 'bnp-right-angle',
-            d: rightAnglePath(0, 0, 1, 1, 1.1),
-            role: 'dimension',
+            delay: 0.7,
+            duration: 0.9,
+          }),
+          path('wl-right-angle', rightAngle(0, WLy, 1, -1), 'dimension', {
             isSymbol: true,
             accent: 'amber',
-            delay: 0.85,
-          },
-          {
-            kind: 'point',
-            id: 'pt-bnp',
-            x: 0,
-            y: 0,
-            label: 'BNP',
-            labelOffset: { dx: -0.9, dy: -0.4 },
-            anchor: 'end',
-            accent: 'amber',
-            delay: 0.15,
-          },
-          {
-            kind: 'dimension',
-            id: 'dim-bl',
-            x1: -2.4,
-            y1: 0,
-            x2: -2.4,
-            y2: BL,
-            text: `BL = ${fmt(BL)} cm`,
+            delay: 1.5,
+          }),
+          point('pt-a', A, 'A', { labelOffset: { dx: -0.8, dy: -0.5 }, anchor: 'end', delay: 0.1 }),
+          dim('dim-bl', { x: -3.2, y: 0 }, { x: -3.2, y: WLy }, `背長 ${fmt(backLength)}`, {
             orientation: 'vertical',
-            offset: { dx: -1.1, dy: 0 },
+            offset: { dx: -1.0, dy: 0 },
             accent: 'indigo',
-            delay: 0.65,
-          },
+            delay: 0.8,
+          }),
+          dim('dim-total-w', { x: 0, y: WLy + 3.6 }, { x: TW, y: WLy + 3.6 }, `身寬 B/2 + 6 = ${fmt(TW)}`, {
+            orientation: 'horizontal',
+            offset: { dx: 0, dy: 1.1 },
+            accent: 'indigo',
+            delay: 1.5,
+          }),
+          text('lbl-wl', { x: TW + 0.7, y: WLy + 0.35 }, 'WL 腰圍線', {
+            accent: 'slate',
+            delay: 1.6,
+            persist: true,
+          }),
         ],
       },
 
-      // === 步驟 2 ===
+      // === 2 ===
       {
-        id: 'step-2-bust-waist',
+        id: 'step-2-bust-line',
         stepNumber: 2,
-        title: '定位胸圍線 (BL 線) 與腰圍線 (WL)',
-        formula: '後袖窿深 = B/12 + 13.7；腰圍線 = BL',
-        action: `自 BNP 向下量取 ${fmt(B)}/12 + 13.7 = ${fmt(ahDepthBack)} cm 畫出水平胸圍線；再於背長 ${fmt(BL)} cm 處向右引出水平腰圍線 (WL)。`,
-        why: '新文化式（第 8 代）捨棄舊版單純比例，改用「固定值 + 胸圍微調係數」（B/12 + 13.7）來定位胸圍線。因為人體從第七頸椎到腋下深度的變化幅度小於胸圍成長速度，加入 13.7 cm 固定常數後，不論偏瘦或豐滿體型，袖襱都不會過淺卡腋下或過深顯得拖沓。',
-        proTip: '請特別區分：本教材中的「BL (背長)」是量身數據，「胸圍線」則是自 BNP 向下 B/12 + 13.7 的水平參考線，切勿直接取 BL/2 代替（那是舊式簡易估算，會導致大胸圍者袖襱過深）。',
+        title: '畫胸圍線 (BL)',
+        formula: '胸圍線深 = B/12 + 13.7',
+        action: `從 A 點沿後中心線向下量 ${fmt(B)}/12 + 13.7 = ${fmt(yBL)} cm，畫一條水平線到前中心，這就是胸圍線 (BL)。`,
+        why: '胸圍線的高度決定袖襱有多深。新文化式用「固定值 13.7 + 胸圍的 1/12」，因為人的腋下深度不會跟著胸圍等比例變大：胸圍多 12 cm，腋下只深 1 cm。這樣瘦的人袖襱不會太淺卡手，豐滿的人也不會太深。',
+        proTip: '注意兩個容易混淆的 BL：量身時的「背長」和圖上的「胸圍線 (Bust Line)」。本站在畫面上把背長寫成中文，BL 只用來指胸圍線。',
         shapes: [
-          {
-            kind: 'path',
-            id: 'bust-line',
-            d: `M 0 ${fmt(ahDepthBack, 2)} L ${fmt(totalW, 2)} ${fmt(ahDepthBack, 2)}`,
-            role: 'construction',
-            dashArray: '0.9 0.55',
+          path('bust-line', L({ x: 0, y: yBL }, { x: TW, y: yBL }), 'structure', {
             accent: 'indigo',
-            duration: 0.75,
-          },
-          {
-            kind: 'path',
-            id: 'waist-line',
-            d: `M 0 ${fmt(BL, 2)} L ${fmt(totalW, 2)} ${fmt(BL, 2)}`,
-            role: 'structure',
-            accent: 'indigo',
-            delay: 0.3,
-            duration: 0.75,
-          },
-          {
-            kind: 'path',
-            id: 'wl-right-angle',
-            d: rightAnglePath(0, BL, 1, -1, 1.0),
-            role: 'dimension',
-            isSymbol: true,
+            duration: 0.9,
+          }),
+          dim('dim-bl-depth', { x: -1.4, y: 0 }, { x: -1.4, y: yBL }, `${fmt(yBL)}`, {
+            orientation: 'vertical',
+            offset: { dx: -1.0, dy: 0 },
             accent: 'amber',
+            delay: 0.5,
+          }),
+          text('lbl-bust-line', { x: TW + 0.7, y: yBL + 0.35 }, 'BL 胸圍線', {
+            accent: 'slate',
+            delay: 0.8,
+            persist: true,
+          }),
+        ],
+      },
+
+      // === 3 ===
+      {
+        id: 'step-3-back-width',
+        stepNumber: 3,
+        title: '畫背寬線，完成後片的框',
+        formula: '背寬 = B/8 + 7.4',
+        action: `在胸圍線上從後中心向右量 ${fmt(B)}/8 + 7.4 = ${fmt(backWidth)} cm 得 C 點。從 C 點垂直向上畫背寬線到 A 點的高度，再水平連回 A 點。`,
+        why: '背寬線代表後背最寬處（兩邊腋後點之間的一半）。後袖襱要貼著這條線下來，所以它其實就是「手臂往前伸時，背部布料夠不夠」的界線。背寬比胸寬多 1.2 cm，是留給肩胛骨和手臂前伸的份量。',
+        proTip: '這個長方形的上邊線之後會用來量後領寬，請畫成輕輕的輔助線，不要描太重。',
+        shapes: [
+          path('back-width-line', L(C, { x: backWidth, y: 0 }), 'construction', {
+            accent: 'indigo',
+            dashArray: DASH,
+            duration: 0.8,
+          }),
+          path('back-top-line', L({ x: backWidth, y: 0 }, A), 'construction', {
+            accent: 'indigo',
+            dashArray: DASH,
             delay: 0.7,
-          },
-          {
-            kind: 'dimension',
-            id: 'dim-ah-depth',
-            x1: -1.1,
-            y1: 0,
-            x2: -1.1,
-            y2: ahDepthBack,
-            text: `${fmt(ahDepthBack)}`,
+            duration: 0.7,
+          }),
+          point('pt-c', C, 'C', { labelOffset: { dx: -0.6, dy: 1.3 }, anchor: 'end', delay: 0.2 }),
+          dim('dim-back-w', { x: 0, y: yBL + 1.6 }, { x: backWidth, y: yBL + 1.6 }, `背寬 ${fmt(backWidth)}`, {
+            orientation: 'horizontal',
+            offset: { dx: 0, dy: 1.0 },
+            accent: 'amber',
+            delay: 0.4,
+          }),
+        ],
+      },
+
+      // === 4 ===
+      {
+        id: 'step-4-front-frame',
+        stepNumber: 4,
+        title: '畫前中心線、前上平線與胸寬線',
+        formula: '前上平線高 = B/5 + 8.3；胸寬 = B/8 + 6.2',
+        action: `前中心線從腰圍線向上畫，超過胸圍線後再量 ${fmt(B)}/5 + 8.3 = ${fmt(g.frontRise)} cm 得 B 點（比 A 點高 ${fmt(-yTop)} cm）。在胸圍線上從前中心向左量胸寬 ${fmt(g.chestWidth)} cm，垂直向上畫胸寬線，再水平連回 B 點。`,
+        why: '前片的上平線比後片高，是因為布要「翻過胸部」才到得了腰。胸越大，要翻過去的路越長，所以公式裡有 B/5。如果前後一樣高，穿起來前下襬會翹、領口會往後跑。',
+        proTip: '前片的框比後片高，這是正常的。很多初學者以為畫錯而把它拉平，結果做出來的衣服前襬吊起來。',
+        shapes: [
+          path('cf-line', L({ x: TW, y: WLy }, Bpt), 'structure', { accent: 'indigo', duration: 0.9 }),
+          path('front-top-line', L(Bpt, { x: chestLineX, y: yTop }), 'construction', {
+            accent: 'indigo',
+            dashArray: DASH,
+            delay: 0.8,
+            duration: 0.7,
+          }),
+          path('chest-width-line', L({ x: chestLineX, y: yTop }, { x: chestLineX, y: yBL }), 'construction', {
+            accent: 'indigo',
+            dashArray: DASH,
+            delay: 1.4,
+            duration: 0.8,
+          }),
+          point('pt-b', Bpt, 'B', { labelOffset: { dx: 0.8, dy: -0.5 }, anchor: 'start', delay: 0.9 }),
+          dim('dim-front-rise', { x: TW + 2.6, y: yTop }, { x: TW + 2.6, y: yBL }, `${fmt(g.frontRise)}`, {
+            orientation: 'vertical',
+            offset: { dx: 1.2, dy: 0 },
+            accent: 'amber',
+            delay: 1.0,
+          }),
+          dim('dim-chest-w', { x: chestLineX, y: yBL + 1.6 }, { x: TW, y: yBL + 1.6 }, `胸寬 ${fmt(g.chestWidth)}`, {
+            orientation: 'horizontal',
+            offset: { dx: 0, dy: 1.0 },
+            accent: 'amber',
+            delay: 1.6,
+          }),
+        ],
+      },
+
+      // === 5 ===
+      {
+        id: 'step-5-guides',
+        stepNumber: 5,
+        title: '定出 D、E 點與 G 線',
+        formula: 'A 點下 8 cm 畫橫線；E = 橫線中點向背寬線移 1；G 線 = D~C 中點下 0.5',
+        action: `從 A 點向下 8 cm 畫水平線碰到背寬線，交點是 D。把這條線對分，往背寬線方向移 1 cm 得 E 點（距後中心 ${fmt(E.x)} cm）。再把 D 到 C 對分、往下 0.5 cm（距 A 點 ${fmt(gLineY)} cm 高度）向前畫一條水平線，叫 G 線。`,
+        why: 'E 點對準肩胛骨最凸的地方，等一下後肩褶的褶尖就指向它。G 線大約在腋下往上一點的高度，是身片和袖子互相對位的基準線，胸褶也是從這條線開出去的。',
+        proTip: '這些都是「定位用」的輔助線，畫輕一點。真正會留在版上的只有領圍、肩線、袖襱、脇邊、腰線和褶子。',
+        shapes: [
+          path('line-8cm', L({ x: 0, y: 8 }, D), 'construction', {
+            accent: 'indigo',
+            dashArray: DASH,
+            duration: 0.7,
+          }),
+          point('pt-d', D, 'D', { labelOffset: { dx: 0.7, dy: 1.4 }, anchor: 'start', delay: 0.6 }),
+          point('pt-e', E, 'E', { labelOffset: { dx: -0.7, dy: 1.4 }, anchor: 'end', delay: 0.9 }),
+          path('g-line', L({ x: backWidth, y: gLineY }, { x: chestLineX, y: gLineY }), 'construction', {
+            accent: 'amber',
+            dashArray: DASH,
+            delay: 1.3,
+            duration: 0.8,
+          }),
+          dim('dim-8', { x: -1.4, y: 0 }, { x: -1.4, y: 8 }, '8', {
             orientation: 'vertical',
             offset: { dx: -0.9, dy: 0 },
             accent: 'amber',
-            delay: 0.55,
-          },
-          {
-            kind: 'text',
-            id: 'lbl-bust-line',
-            x: totalW + 0.7,
-            y: ahDepthBack + 0.35,
-            text: '胸圍線',
-            size: 'sm',
-            anchor: 'start',
-            accent: 'indigo',
-            delay: 0.75,
-          },
-          {
-            kind: 'text',
-            id: 'lbl-waist-line',
-            x: totalW + 0.7,
-            y: BL + 0.35,
-            text: '腰圍線 (WL)',
-            size: 'sm',
-            anchor: 'start',
-            accent: 'indigo',
-            delay: 0.85,
-          },
-        ],
-      },
-
-      // === 步驟 3 ===
-      {
-        id: 'step-3-width-division',
-        stepNumber: 3,
-        title: '設定原型總寬與前後片分割線',
-        formula: '總寬 = B/2 + 6；背寬 = B/8 + 7.4；胸寬 = B/8 + 6.2',
-        action: `自 CB 向右量取 ${fmt(totalW)} cm 畫出前中心線 (CF)；再分別標出背寬線（距 CB ${fmt(backW)} cm）、胸寬線（距 CF ${fmt(frontW)} cm），兩線間夾寬 ${fmt(armscyeW)} cm 取中點（距 CB ${fmt(xSide)} cm）作為脇邊線（側縫線）。`,
-        why: '新文化式將半身寬度設為 B/2 + 6 cm（整圈胸圍鬆份 12 cm），看起來較寬鬆，但其實部分寬度會被後續的肩褶、胸褶與腰褶收納，最終實際穿著鬆份約 8～10 cm。背寬 (B/8+7.4) 比胸寬 (B/8+6.2) 寬 1.2 cm，正是為了預留肩胛骨厚度與手臂向前擺動的活動餘量。',
-        proTip: '脇邊線位在背寬線與胸寬線的「正中點」，這使得後片底寬通常比前片多 0.6 cm，符合側面觀察人體重心偏前、背部弧長略大的真實比例。',
-        shapes: [
-          {
-            kind: 'path',
-            id: 'cf-line',
-            d: `M ${fmt(totalW, 2)} ${fmt(yFrontTop, 2)} L ${fmt(totalW, 2)} ${fmt(BL, 2)}`,
-            role: 'structure',
-            accent: 'indigo',
-            duration: 0.65,
-          },
-          {
-            kind: 'path',
-            id: 'back-width-line',
-            d: `M ${fmt(backW, 2)} ${fmt(backSNP.y - 0.5, 2)} L ${fmt(backW, 2)} ${fmt(ahDepthBack, 2)}`,
-            role: 'construction',
-            dashArray: '0.65 0.45',
-            accent: 'indigo',
-            delay: 0.25,
-            duration: 0.5,
-          },
-          {
-            kind: 'path',
-            id: 'front-width-line',
-            d: `M ${fmt(xFrontW, 2)} ${fmt(yFrontTop, 2)} L ${fmt(xFrontW, 2)} ${fmt(ahDepthBack, 2)}`,
-            role: 'construction',
-            dashArray: '0.65 0.45',
-            accent: 'indigo',
-            delay: 0.35,
-            duration: 0.5,
-          },
-          {
-            kind: 'path',
-            id: 'side-seam-line',
-            d: `M ${fmt(xSide, 2)} ${fmt(ahDepthBack, 2)} L ${fmt(xSide, 2)} ${fmt(BL, 2)}`,
-            role: 'structure',
-            accent: 'amber',
-            delay: 0.55,
-            duration: 0.55,
-          },
-          {
-            kind: 'dimension',
-            id: 'dim-total-w',
-            x1: 0,
-            y1: BL + 3.4,
-            x2: totalW,
-            y2: BL + 3.4,
-            text: `總寬 B/2 + 6 = ${fmt(totalW)} cm`,
-            orientation: 'horizontal',
-            offset: { dx: 0, dy: 1.15 },
-            accent: 'indigo',
-            delay: 0.7,
-          },
-          {
-            kind: 'dimension',
-            id: 'dim-back-w',
-            x1: 0,
-            y1: ahDepthBack + 1.4,
-            x2: backW,
-            y2: ahDepthBack + 1.4,
-            text: `背寬 ${fmt(backW)}`,
-            orientation: 'horizontal',
-            offset: { dx: 0, dy: 0.9 },
-            accent: 'amber',
-            delay: 0.75,
-          },
-          {
-            kind: 'dimension',
-            id: 'dim-front-w',
-            x1: xFrontW,
-            y1: ahDepthBack + 1.4,
-            x2: totalW,
-            y2: ahDepthBack + 1.4,
-            text: `胸寬 ${fmt(frontW)}`,
-            orientation: 'horizontal',
-            offset: { dx: 0, dy: 0.9 },
-            accent: 'amber',
-            delay: 0.8,
-          },
-          {
-            kind: 'text',
-            id: 'lbl-cf',
-            x: totalW,
-            y: yFrontTop - 1.1,
-            text: 'CF',
-            size: 'sm',
-            anchor: 'middle',
-            accent: 'slate',
-            weight: 'semibold',
-            delay: 0.6,
-          },
-          {
-            kind: 'text',
-            id: 'lbl-side',
-            x: xSide,
-            y: ahDepthBack - 0.8,
-            text: '脇邊線',
-            size: 'sm',
-            anchor: 'middle',
-            accent: 'amber',
-            delay: 0.85,
-          },
-        ],
-      },
-
-      // === 步驟 4 ===
-      {
-        id: 'step-4-back-neck',
-        stepNumber: 4,
-        title: '繪製後領窩（水平切線原理）',
-        formula: '後領寬 = (B/24 + 3.4) + 0.2；後領高 = 後領寬 / 3',
-        action: `自 BNP 向右量取後領寬 ${fmt(backNeckW)} cm，再垂直向上升起 ${fmt(backNeckD)} cm 定出後側頸點 (後 SNP)；以平滑貝茲曲線連結 BNP 與後 SNP。`,
-        why: '左右兩片後衣片沿著 CB 對稱拼接，因此曲線在 BNP 處的切線必須嚴格維持「水平（90° 垂直於 CB）」。如果不維持水平切線而向下凹陷，左右展開後頸後會出現不自然的 V 字尖角；反之若過陡，穿起來會卡壓第七頸椎。',
-        proTip: '手繪後領窩時，先在 BNP 向右留出約 1.5～2 cm 幾乎水平的直線段，再開始順勢向上揚起接往後 SNP，領圈會最服貼圓潤。',
-        shapes: [
-          {
-            kind: 'path',
-            id: 'back-neck-box',
-            d: `M ${fmt(backNeckW, 2)} 0 L ${fmt(backNeckW, 2)} ${fmt(-backNeckD, 2)} L 0 ${fmt(-backNeckD, 2)}`,
-            role: 'construction',
-            dashArray: '0.5 0.4',
-            accent: 'indigo',
-            duration: 0.45,
-          },
-          {
-            kind: 'path',
-            id: 'back-neck-tangent',
-            d: `M 0 0 L ${fmt(backNeckW * 0.34, 2)} 0`,
-            role: 'dimension',
-            accent: 'amber',
-            strokeWidth: 1.4,
             delay: 0.3,
-            duration: 0.35,
-          },
-          {
-            kind: 'path',
-            id: 'back-neck-curve',
-            d: backNeckPath,
-            role: 'structure',
+          }),
+          text('lbl-g-line', { x: (backWidth + chestLineX) / 2, y: gLineY - 0.6 }, 'G 線', {
+            anchor: 'middle',
+            accent: 'amber',
+            delay: 1.9,
+            persist: true,
+          }),
+        ],
+      },
+
+      // === 6 ===
+      {
+        id: 'step-6-f-side',
+        stepNumber: 6,
+        title: '定出 F、G 點與脇邊線',
+        formula: 'F = 胸寬線向脇側 B/32；脇邊線 = C 與 F 的中點',
+        action: `在胸圍線上從胸寬線向左量 ${fmt(B)}/32 = ${fmt(g.b32)} cm 得 F 點，從 F 垂直向上碰到 G 線，交點是 G 點。把 C 到 F 對分（距後中心 ${fmt(sideX)} cm），垂直向下畫到腰圍線，就是脇邊線。`,
+        why: '胸寬線到 F 這一小段 (B/32) 是留給胸褶的空間：胸越大，褶越大，需要的位置也越多。脇邊線取 C 和 F 的正中間，而不是背寬線和胸寬線的正中間，就是因為要先扣掉這一段。',
+        proTip: '常見錯誤是直接取背寬線和胸寬線的中點當脇邊，這樣前袖襱底會太窄、胸褶沒地方放。一定要先定 F 點。',
+        shapes: [
+          point('pt-f', F, 'F', { labelOffset: { dx: 0.5, dy: 1.3 }, anchor: 'start', delay: 0.2 }),
+          path('f-vertical', L(F, G), 'construction', {
+            accent: 'indigo',
+            dashArray: DASH,
+            delay: 0.5,
+            duration: 0.6,
+          }),
+          point('pt-g', G, 'G', { labelOffset: { dx: -0.6, dy: -0.5 }, anchor: 'end', delay: 1.0 }),
+          path('side-seam', L(sidePoint, { x: sideX, y: WLy }), 'structure', {
+            accent: 'amber',
+            delay: 1.3,
+            duration: 0.8,
+          }),
+          dim('dim-b32', { x: F.x, y: yBL - 1.2 }, { x: chestLineX, y: yBL - 1.2 }, `B/32 ${fmt(g.b32)}`, {
+            orientation: 'horizontal',
+            offset: { dx: 0, dy: -0.9 },
+            accent: 'amber',
+            delay: 0.3,
+          }),
+          text('lbl-side', { x: sideX + 0.5, y: (yBL + WLy) / 2 }, '脇邊線', {
+            accent: 'amber',
+            delay: 1.9,
+            persist: true,
+          }),
+        ],
+      },
+
+      // === 7 ===
+      {
+        id: 'step-7-bp',
+        stepNumber: 7,
+        title: '定出 BP（胸高點）',
+        formula: 'BP = 胸寬中點向脇側 0.7',
+        action: `在胸圍線上把胸寬 ${fmt(g.chestWidth)} cm 對分，從中點往脇邊方向移 0.7 cm，就是 BP。它距前中心 ${fmt(TW - BP.x)} cm。`,
+        why: 'BP 是胸部最高的點，之後所有胸褶、腰褶、公主線都以它為中心。左右兩個 BP 的距離（乳間寬）大約是胸寬的一半多一點，所以從中點再往外移 0.7 cm。',
+        proTip: 'BP 是「褶子轉移」的圓心。進到單元三之後，你會一直以這個點為軸把褶子轉來轉去，位置畫錯，後面全部跟著錯。',
+        shapes: [
+          point('pt-bp', BP, 'BP', { labelOffset: { dx: 0.7, dy: -0.6 }, anchor: 'start', delay: 0.4 }),
+          dim('dim-bp', { x: BP.x, y: yBL + 3.4 }, { x: TW, y: yBL + 3.4 }, `${fmt(TW - BP.x)}`, {
+            orientation: 'horizontal',
+            offset: { dx: 0, dy: 1.0 },
+            accent: 'amber',
+            delay: 0.7,
+          }),
+        ],
+      },
+
+      // === 8 ===
+      {
+        id: 'step-8-front-neck',
+        stepNumber: 8,
+        title: '畫前領圍',
+        formula: '前領寬 ◎ = B/24 + 3.4；前領深 = ◎ + 0.5',
+        action: `從 B 點向左量前領寬 ◎ = ${fmt(g.frontNeckWidth)} cm 得前 SNP（側頸點），向下量前領深 ${fmt(g.frontNeckDepth)} cm 得 FNP（前頸點），畫成長方形。把對角線分三等分，在靠近內角的等分點往內 0.5 cm 做記號，用曲線尺經過記號連接 SNP 與 FNP。`,
+        why: '領圍其實是脖子根部的截面，前面低、後面高，所以前領深比領寬多 0.5 cm。對角線上的記號是為了控制弧度：太靠角落領口會變方，太靠外面會變成 V 領。',
+        proTip: 'FNP 的地方弧線要有一小段是水平的。因為左右兩片在前中心對接，如果這裡是斜的，攤開來領口會出現尖角。',
+        shapes: [
+          path('front-neck-box', L(frontSNP, { x: frontSNP.x, y: FNP.y }, FNP), 'construction', {
+            accent: 'indigo',
+            dashArray: DASH,
+            duration: 0.8,
+          }),
+          path('front-neck-diag', L({ x: frontSNP.x, y: FNP.y }, Bpt), 'construction', {
+            accent: 'indigo',
+            dashArray: '0.35 0.35',
+            delay: 0.7,
+            duration: 0.5,
+          }),
+          point('pt-front-neck-guide', g.frontNeckGuide, '', { delay: 1.2, accent: 'indigo' }),
+          path('front-neck-curve', segsToPath(g.frontNeckCurve), 'structure', {
+            accent: 'indigo',
+            delay: 1.5,
+            duration: 1.0,
+          }),
+          point('pt-front-snp', frontSNP, 'SNP', {
+            labelOffset: { dx: -0.4, dy: -0.8 },
+            anchor: 'end',
+            delay: 0.3,
+          }),
+          point('pt-fnp', FNP, 'FNP', { labelOffset: { dx: 0.8, dy: 0.4 }, anchor: 'start', delay: 0.6 }),
+          dim('dim-front-neck-w', { x: frontSNP.x, y: yTop - 1.6 }, { x: TW, y: yTop - 1.6 }, `◎ ${fmt(g.frontNeckWidth)}`, {
+            orientation: 'horizontal',
+            offset: { dx: 0, dy: -0.9 },
+            accent: 'amber',
+            delay: 0.4,
+          }),
+        ],
+      },
+
+      // === 9 ===
+      {
+        id: 'step-9-front-shoulder',
+        stepNumber: 9,
+        title: '畫前肩線',
+        formula: '前肩斜度 = 22°；超過胸寬線 1.8 cm',
+        action: `從前 SNP 以水平線為基準向下 22° 畫斜線，碰到胸寬線後再延長 1.8 cm，終點是前 SP（肩點）。前肩線長 ${fmt(g.frontShoulderLength)} cm。`,
+        why: '人的肩膀本來就是斜的，平均大約 20° 上下。新文化式把前肩畫成 22°、後肩 18°，讓肩縫稍微往前偏，從正面看不到縫線，肩膀看起來也比較挺。',
+        proTip: '沒有量角器時可以用比例代替：22° 約等於「橫向 8 cm、往下 3.2 cm」。',
+        shapes: [
+          path('front-snp-horiz', L(frontSNP, { x: frontSNP.x - 7, y: frontSNP.y }), 'construction', {
+            accent: 'indigo',
+            dashArray: '0.35 0.35',
+            duration: 0.4,
+          }),
+          path('front-shoulder-line', L(frontSNP, frontSP), 'structure', {
             accent: 'indigo',
             delay: 0.4,
-            duration: 0.75,
-          },
-          {
-            kind: 'point',
-            id: 'pt-back-snp',
-            x: backSNP.x,
-            y: backSNP.y,
-            label: `後 SNP`,
-            labelOffset: { dx: 0.3, dy: -0.7 },
-            anchor: 'start',
-            accent: 'amber',
-            delay: 0.8,
-          },
-          {
-            kind: 'dimension',
-            id: 'dim-back-neck-w',
-            x1: 0,
-            y1: -backNeckD - 1.4,
-            x2: backNeckW,
-            y2: -backNeckD - 1.4,
-            text: `${fmt(backNeckW)} cm`,
-            orientation: 'horizontal',
-            offset: { dx: 0, dy: -0.7 },
-            accent: 'indigo',
-            delay: 0.85,
-          },
-        ],
-      },
-
-      // === 步驟 5 ===
-      {
-        id: 'step-5-back-shoulder',
-        stepNumber: 5,
-        title: '繪製後肩斜線與後肩褶（肩胛骨立體量）',
-        formula: '後肩角 = 18°；後肩褶寬 = B/32 - 0.8',
-        action: `自後 SNP 與水平線呈 18° 向下延伸後肩線，總長度為前肩長 (${fmt(frontShoulderLen)} cm) 加上後肩褶寬 (${fmt(backShoulderDartW)} cm) = ${fmt(backShoulderLen)} cm，並在肩線中點配置長 8.0 cm 的後肩褶。`,
-        why: '成人後背上部有明顯隆起的肩胛骨，若把後肩線剪成完全平直且與前肩等長，成衣肩縫會被肩胛骨撐緊，導致後頸領口翹起或在腋下產生橫向拉扯皺褶。新文化式特意在後肩多留 B/32 - 0.8 cm 並收成肩褶，讓平面布料能貼合肩胛弧度，縫合後後肩長仍精準等於前肩長！',
-        proTip: '後肩褶的褶尖須朝向肩胛骨最突出處（微偏向後中），縫合後若做休閒襯衫或寬鬆款式，亦可將這道肩褶轉移到後育克（肩襠）剪接線中隱藏。',
-        shapes: [
-          {
-            kind: 'path',
-            id: 'back-snp-horiz',
-            d: `M ${fmt(backSNP.x, 2)} ${fmt(backSNP.y, 2)} L ${fmt(backSNP.x + 8.5, 2)} ${fmt(backSNP.y, 2)}`,
-            role: 'construction',
-            dashArray: '0.5 0.4',
-            accent: 'indigo',
-            duration: 0.35,
-          },
-          {
-            kind: 'path',
-            id: 'back-shoulder-line',
-            d: `M ${fmt(backSNP.x, 2)} ${fmt(backSNP.y, 2)} L ${fmt(backSP.x, 2)} ${fmt(backSP.y, 2)}`,
-            role: 'structure',
-            accent: 'indigo',
-            delay: 0.25,
-            duration: 0.7,
-          },
-          {
-            kind: 'path',
-            id: 'back-shoulder-dart',
-            d: `M ${fmt(bsdLegA.x, 2)} ${fmt(bsdLegA.y, 2)} L ${fmt(bsdApex.x, 2)} ${fmt(bsdApex.y, 2)} L ${fmt(bsdLegB.x, 2)} ${fmt(bsdLegB.y, 2)} Z`,
-            role: 'dart',
-            accent: 'amber',
-            delay: 0.65,
-            duration: 0.65,
-            fill: 'rgba(245, 158, 11, 0.14)',
-          },
-          {
-            kind: 'point',
-            id: 'pt-back-sp',
-            x: backSP.x,
-            y: backSP.y,
-            label: `後 SP`,
-            labelOffset: { dx: 0.6, dy: -0.4 },
-            anchor: 'start',
-            accent: 'amber',
-            delay: 0.8,
-          },
-          {
-            kind: 'text',
-            id: 'lbl-back-angle',
-            x: backSNP.x + 5.6,
-            y: backSNP.y + 1.0,
-            text: `18°`,
-            size: 'sm',
-            anchor: 'start',
-            accent: 'amber',
-            weight: 'semibold',
-            delay: 0.6,
-          },
-          {
-            kind: 'text',
-            id: 'lbl-bsd-width',
-            x: bsdMid.x + 0.2,
-            y: bsdMid.y - 1.0,
-            text: `肩褶 ${fmt(backShoulderDartW)} cm`,
-            size: 'sm',
-            anchor: 'middle',
-            accent: 'amber',
-            delay: 0.9,
-          },
-        ],
-      },
-
-      // === 步驟 6 ===
-      {
-        id: 'step-6-front-neck',
-        stepNumber: 6,
-        title: '繪製前領窩與前頸點升降差 (SNP/FNP)',
-        formula: '前上平線 = B/5 + 8.3；前領寬 = B/24 + 3.4；前領深 = 前領寬 + 0.5',
-        action: `自胸圍線沿 CF 向上量取 ${fmt(frontHeight)} cm 畫前上平線；向左量取前領寬 ${fmt(frontNeckW)} cm 得前 SNP（比後 SNP 高出 ${fmt(neckRiseDiff)} cm），向下量取前領深 ${fmt(frontNeckD)} cm 得 FNP，連接平滑前領弧。`,
-        why: '為什麼前 SNP 必須比後 SNP 高出約 ' + `${fmt(neckRiseDiff)} cm` + '？因為人體側面呈現胸部向前隆起，布料從肩膀垂落到腰圍時，前片必須先「翻越胸部弧頂」。若前後片上平線一樣高，成衣穿上後前領口會往後滑落卡住喉嚨、前下襬則會嚴重向上翹起（業界俗稱「前片短、飛下襬」）。',
-        proTip: '繪製前領弧線時，同樣要在 FNP（前中心）處保留約 1.5 cm 的水平切線，展開後前領圈才不會變成心形尖角。',
-        shapes: [
-          {
-            kind: 'path',
-            id: 'front-top-baseline',
-            d: `M ${fmt(xFrontW - 2.2, 2)} ${fmt(yFrontTop, 2)} L ${fmt(totalW, 2)} ${fmt(yFrontTop, 2)}`,
-            role: 'construction',
-            dashArray: '0.7 0.45',
-            accent: 'indigo',
-            duration: 0.5,
-          },
-          {
-            kind: 'path',
-            id: 'front-neck-box',
-            d: `M ${fmt(frontSNP.x, 2)} ${fmt(yFrontTop, 2)} L ${fmt(frontSNP.x, 2)} ${fmt(fnp.y, 2)} L ${fmt(totalW, 2)} ${fmt(fnp.y, 2)}`,
-            role: 'construction',
-            dashArray: '0.5 0.4',
-            accent: 'indigo',
-            delay: 0.25,
-            duration: 0.5,
-          },
-          {
-            kind: 'path',
-            id: 'front-neck-curve',
-            d: frontNeckPath,
-            role: 'structure',
-            accent: 'indigo',
-            delay: 0.45,
-            duration: 0.75,
-          },
-          {
-            kind: 'point',
-            id: 'pt-front-snp',
-            x: frontSNP.x,
-            y: frontSNP.y,
-            label: '前 SNP',
-            labelOffset: { dx: -0.5, dy: -0.7 },
-            anchor: 'end',
-            accent: 'amber',
-            delay: 0.7,
-          },
-          {
-            kind: 'point',
-            id: 'pt-fnp',
-            x: fnp.x,
-            y: fnp.y,
-            label: 'FNP',
-            labelOffset: { dx: 0.7, dy: 0.35 },
-            anchor: 'start',
-            accent: 'amber',
-            delay: 0.75,
-          },
-          {
-            kind: 'dimension',
-            id: 'dim-front-height',
-            x1: totalW + 2.2,
-            y1: yFrontTop,
-            x2: totalW + 2.2,
-            y2: ahDepthBack,
-            text: `${fmt(frontHeight)}`,
-            orientation: 'vertical',
-            offset: { dx: 1.0, dy: 0 },
-            accent: 'amber',
-            delay: 0.85,
-          },
-          {
-            kind: 'dimension',
-            id: 'dim-front-neck-w',
-            x1: frontSNP.x,
-            y1: yFrontTop - 1.5,
-            x2: totalW,
-            y2: yFrontTop - 1.5,
-            text: `${fmt(frontNeckW)}`,
-            orientation: 'horizontal',
-            offset: { dx: 0, dy: -0.7 },
-            accent: 'indigo',
-            delay: 0.85,
-          },
-        ],
-      },
-
-      // === 步驟 7 ===
-      {
-        id: 'step-7-front-shoulder-bust-dart',
-        stepNumber: 7,
-        title: '繪製前肩線、BP 定位與胸褶',
-        formula: '前肩角 = 22°；BP = 胸寬中點向 CF 移 0.7；胸褶角 = (B/4 - 2.5)°',
-        action: `自前 SNP 向下 22° 畫前肩線，通過胸寬線後再延伸 1.8 cm（總長 ${fmt(frontShoulderLen)} cm）；於胸圍線距 CF ${fmt(bpOffsetFromCF)} cm 定出 BP 點，再向袖襱開出夾角 ${fmt(chestDartDeg)}°（對照參考寬 B/12-3.2 = ${fmt(chestDartWidthFormula)} cm）的胸褶。`,
-        why: `這正是新文化式的靈魂所在！平面布料沒有任何延展弧度，無法自然包覆立體圓錐狀的胸部。透過以 BP 為圓心在袖襱切開一道 ${fmt(chestDartDeg)}° 的楔形胸褶並將兩邊縫合，布料會自動在 BP 隆起立體空間，消除袖襱前側難看的斜向抓皺與腋下空洞。`,
-        proTip: `此處繪出的是「原型胸褶」（視覺開口約 ${fmt(actualDartW)} cm），進入單元三後，你可隨時以 BP 為軸心將這個角度無損轉移至脇邊、領口、肩線或公主線！`,
-        shapes: [
-          {
-            kind: 'path',
-            id: 'front-shoulder-line',
-            d: `M ${fmt(frontSNP.x, 2)} ${fmt(frontSNP.y, 2)} L ${fmt(frontSP.x, 2)} ${fmt(frontSP.y, 2)}`,
-            role: 'structure',
-            accent: 'indigo',
-            duration: 0.6,
-          },
-          {
-            kind: 'path',
-            id: 'chest-dart-area',
-            d: `M ${fmt(bp.x, 2)} ${fmt(bp.y, 2)} L ${fmt(dartTopEnd.x, 2)} ${fmt(dartTopEnd.y, 2)} L ${fmt(dartBottomEnd.x, 2)} ${fmt(dartBottomEnd.y, 2)} Z`,
-            role: 'dart',
-            accent: 'amber',
-            delay: 0.35,
-            duration: 0.75,
-            fill: 'rgba(245, 158, 11, 0.16)',
-          },
-          {
-            kind: 'point',
-            id: 'pt-front-sp',
-            x: frontSP.x,
-            y: frontSP.y,
-            label: '前 SP',
-            labelOffset: { dx: -0.6, dy: -0.5 },
-            anchor: 'end',
-            accent: 'amber',
-            delay: 0.5,
-          },
-          {
-            kind: 'point',
-            id: 'pt-bp',
-            x: bp.x,
-            y: bp.y,
-            label: 'BP',
-            labelOffset: { dx: 0.6, dy: -0.55 },
-            anchor: 'start',
-            accent: 'amber',
-            delay: 0.6,
-          },
-          {
-            kind: 'text',
-            id: 'lbl-front-angle',
-            x: frontSNP.x - 4.8,
-            y: frontSNP.y + 0.9,
-            text: '22°',
-            size: 'sm',
-            anchor: 'end',
-            accent: 'amber',
-            weight: 'semibold',
-            delay: 0.55,
-          },
-          {
-            kind: 'text',
-            id: 'lbl-chest-dart-deg',
-            x: (bp.x + xFrontW) / 2 + 0.3,
-            y: (bp.y + dartTopEnd.y) / 2 - 0.8,
-            text: `寬 ${fmt(actualDartW)} cm`,
-            size: 'sm',
-            anchor: 'middle',
-            accent: 'amber',
-            weight: 'semibold',
-            delay: 0.9,
-          },
-        ],
-      },
-
-      // === 步驟 8 ===
-      {
-        id: 'step-8-armhole',
-        stepNumber: 8,
-        title: '連接前後袖襱弧線 (Armhole Curve)',
-        formula: '三次貝茲曲線平滑銜接（脇邊底端水平切線）',
-        action: `使用曲線尺由後 SP 沿背寬線切線方向平滑向下落入脇邊底點 (${fmt(xSide)}, ${fmt(ahDepthBack)})；前片同樣由前 SP 經胸褶上下端點平滑連接至脇邊底點。`,
-        why: '腋下點是前、後衣片縫合在一起的位置，兩條袖襱弧線在這裡的切線角度必須共同保持「水平」，展開時才會合成一條圓滑的 U 型曲線。若腋下出現向下尖角，縫製時不但容易起皺，穿著舉手時也會卡痛腋窩。',
-        proTip: '使用曲線尺描繪時，請先將前胸褶暫時折合（閉省）再修順跨過褶口的前袖襱線段，如此確保未來車縫完胸褶後，袖襱圈長依然平滑流暢無斷階。',
-        shapes: [
-          {
-            kind: 'path',
-            id: 'back-armhole',
-            d: backArmholePath,
-            role: 'structure',
-            accent: 'indigo',
-            strokeWidth: 1.35,
             duration: 0.9,
-          },
-          {
-            kind: 'path',
-            id: 'front-armhole-upper',
-            d: frontArmholeUpper,
-            role: 'structure',
-            accent: 'indigo',
-            strokeWidth: 1.35,
-            delay: 0.35,
-            duration: 0.55,
-          },
-          {
-            kind: 'path',
-            id: 'front-armhole-lower',
-            d: frontArmholeLower,
-            role: 'structure',
-            accent: 'indigo',
-            strokeWidth: 1.35,
-            delay: 0.72,
-            duration: 0.5,
-          },
-          {
-            kind: 'point',
-            id: 'pt-underarm',
-            x: xSide,
-            y: ahDepthBack,
-            label: '腋下點',
-            labelOffset: { dx: 0, dy: 1.2 },
+          }),
+          point('pt-front-sp', frontSP, 'SP', { labelOffset: { dx: -0.6, dy: -0.5 }, anchor: 'end', delay: 1.2 }),
+          text('lbl-front-angle', { x: frontSNP.x - 5.2, y: frontSNP.y + 1.3 }, '22°', {
             anchor: 'middle',
             accent: 'amber',
-            delay: 0.95,
-          },
-          {
-            kind: 'path',
-            id: 'underarm-tangent',
-            d: `M ${fmt(xSide - 2.1, 2)} ${fmt(ahDepthBack, 2)} L ${fmt(xSide + 2.1, 2)} ${fmt(ahDepthBack, 2)}`,
-            role: 'dimension',
-            accent: 'amber',
-            strokeWidth: 1.3,
-            delay: 1.0,
-            duration: 0.35,
-          },
+            weight: 'semibold',
+            delay: 0.6,
+          }),
+          text('lbl-front-shoulder-len', { x: (frontSNP.x + frontSP.x) / 2 - 0.6, y: (frontSNP.y + frontSP.y) / 2 + 2.0 }, `肩長 ${fmt(g.frontShoulderLength)}`, {
+            anchor: 'middle',
+            accent: 'indigo',
+            delay: 1.3,
+          }),
         ],
       },
 
-      // === 步驟 9（連動 W 腰圍參數） ===
+      // === 10 ===
       {
-        id: 'step-9-waist-darts',
-        stepNumber: 9,
-        title: '配置新文化式 6 道腰褶 (a～f 分配)',
-        formula: '總腰褶量 = (B/2 + 6) - (W/2 + 3)',
-        action: `代入當前胸圍 B=${fmt(B)}、腰圍 W=${fmt(W)}，總腰褶量為 ${fmt(totalWaistDart)} cm；依新文化式標準比例分配至 a(14%)=${fmt(dartShares.a)}、b(15%)=${fmt(dartShares.b)}、c(11%)=${fmt(dartShares.c)}、d(35%)=${fmt(dartShares.d)}、e(18%)=${fmt(dartShares.e)}、f(7%)=${fmt(dartShares.f)} cm。`,
-        why: '舊式做法常只把差額塞進側縫與兩個大腰褶，容易造成腰側凸起或布料拉扯。新文化式將收腰量分散到前後共 6 個部位（尤其是後側 d 佔 35% 貼合腰窩凹陷），成品能如第二層皮膚般立體包覆現代女性身形。調整左側「腰圍 W」滑桿，可直接觀察褶口寬窄即時變化！',
-        proTip: '當設計寬鬆直筒襯衫或外套時，可省略部分或全部腰褶；但繪製合身洋裝、背心與西裝時，這 6 道分配比例是最穩健的起點。',
+        id: 'step-10-back-neck-shoulder',
+        stepNumber: 10,
+        title: '畫後領圍與後肩線',
+        formula: '後領寬 = ◎ + 0.2；後領高 = 後領寬 / 3；後肩斜度 = 18°；後肩長 = 前肩長 + (B/32 − 0.8)',
+        action: `從 A 點向右量後領寬 ${fmt(g.backNeckWidth)} cm，再垂直向上量它的 1/3（${fmt(g.backNeckRise)} cm）得後 SNP，用曲線連回 A 點。從後 SNP 向下 18° 畫後肩線，長度是前肩長 ${fmt(g.frontShoulderLength)} + 肩褶 ${fmt(g.shoulderDartWidth)} = ${fmt(g.backShoulderLength)} cm，終點是後 SP。`,
+        why: '後肩線故意比前肩線長，多出來的 B/32 − 0.8 就是等一下要收掉的肩褶。因為後背有肩胛骨凸出來，布需要一個小褶子才能服貼；褶子收掉以後，前後肩線就一樣長、可以縫在一起。',
+        proTip: '後領圍在 A 點附近要有約 2 cm 是水平的，再慢慢往上彎。這樣左右兩片對接後，後領才是圓順的弧而不是尖角。',
+        shapes: [
+          path('back-neck-box', L({ x: g.backNeckWidth, y: 0 }, backSNP), 'construction', {
+            accent: 'indigo',
+            dashArray: '0.35 0.35',
+            duration: 0.4,
+          }),
+          path('back-neck-curve', segsToPath(g.backNeckCurve), 'structure', {
+            accent: 'indigo',
+            delay: 0.4,
+            duration: 0.8,
+          }),
+          point('pt-back-snp', backSNP, 'SNP', { labelOffset: { dx: -0.3, dy: -0.8 }, delay: 0.3 }),
+          path('back-snp-horiz', L(backSNP, { x: backSNP.x + 7, y: backSNP.y }), 'construction', {
+            accent: 'indigo',
+            dashArray: '0.35 0.35',
+            delay: 1.2,
+            duration: 0.4,
+          }),
+          path('back-shoulder-line', L(backSNP, backSP), 'structure', {
+            accent: 'indigo',
+            delay: 1.5,
+            duration: 0.9,
+          }),
+          point('pt-back-sp', backSP, 'SP', { labelOffset: { dx: 0.6, dy: -0.5 }, anchor: 'start', delay: 2.3 }),
+          text('lbl-back-angle', { x: backSNP.x + 5.4, y: backSNP.y + 1.25 }, '18°', {
+            anchor: 'middle',
+            accent: 'amber',
+            weight: 'semibold',
+            delay: 1.7,
+          }),
+          dim('dim-back-neck-w', { x: 0, y: backSNP.y - 1.4 }, { x: g.backNeckWidth, y: backSNP.y - 1.4 }, `◎+0.2 = ${fmt(g.backNeckWidth)}`, {
+            orientation: 'horizontal',
+            offset: { dx: 0.6, dy: -0.9 },
+            accent: 'amber',
+            delay: 0.2,
+          }),
+        ],
+      },
+
+      // === 11 ===
+      {
+        id: 'step-11-shoulder-dart',
+        stepNumber: 11,
+        title: '畫後肩褶',
+        formula: '褶寬 = B/32 − 0.8；褶尖 = E 點',
+        action: `從 E 點垂直向上碰到後肩線，從交點沿肩線往袖襱方向 1.5 cm 是第一條褶線的位置，再量褶寬 ${fmt(g.shoulderDartWidth)} cm 是第二條。兩個點都連到 E 點。`,
+        why: '這個褶子把平面的布「捏」出肩胛骨的弧度。沒有它，後肩會被肩胛骨頂住，後領口翹起來，或在腋下出現橫向的拉扯紋。',
+        proTip: '做襯衫或寬鬆款時，這個肩褶通常不車出來，而是轉到後肩襠（育克）的剪接線裡，或改成肩線的縮縫（吃勢）。',
+        shapes: [
+          path('shoulder-dart-foot', L(E, g.shoulderDartFoot), 'construction', {
+            accent: 'indigo',
+            dashArray: '0.35 0.35',
+            duration: 0.6,
+          }),
+          path(
+            'shoulder-dart',
+            L(g.shoulderDartLeg1, E, g.shoulderDartLeg2),
+            'dart',
+            { accent: 'amber', delay: 0.7, duration: 0.9, fill: 'rgba(217, 119, 6, 0.14)' },
+          ),
+          text('lbl-shoulder-dart', { x: g.shoulderDartLeg2.x + 0.4, y: g.shoulderDartLeg2.y - 0.8 }, `肩褶 ${fmt(g.shoulderDartWidth)}`, {
+            anchor: 'start',
+            accent: 'amber',
+            delay: 1.4,
+          }),
+        ],
+      },
+
+      // === 12 ===
+      {
+        id: 'step-12-bust-dart',
+        stepNumber: 12,
+        title: '畫胸褶',
+        formula: '胸褶角度 = (B/4 − 2.5)°',
+        action: `連接 G 點和 BP，這是胸褶的下褶線。以 BP 為圓心、同樣的長度，往上轉 ${fmt(B)}/4 − 2.5 = ${fmt(g.bustDartAngle)}° 畫出上褶線。褶口在袖襱上張開約 ${fmt(g.bustDartOpening)} cm。`,
+        why: '胸部是立體的圓錐，平的布蓋上去，在袖襱附近一定會多出一塊鬆鬆的布。胸褶就是把這塊多餘的布收掉。胸圍越大，圓錐越高，所以角度跟著 B 變大。',
+        proTip: '褶子用「角度」而不是「寬度」來定，是因為之後轉移到脇邊、肩線或腰線時，褶線長度會變，但角度不變。這是褶子轉移的根本觀念。',
+        shapes: [
+          path('bust-dart-lower', L(BP, G), 'dart', { accent: 'amber', duration: 0.8 }),
+          path('bust-dart', L(G, BP, g.bustDartUpper), 'dart', {
+            accent: 'amber',
+            delay: 0.8,
+            duration: 0.9,
+            fill: 'rgba(217, 119, 6, 0.16)',
+          }),
+          point('pt-bust-dart-upper', g.bustDartUpper, '', { delay: 1.5, accent: 'amber' }),
+          text('lbl-bust-dart', { x: (BP.x + G.x) / 2 + 1.2, y: (BP.y + g.bustDartUpper.y) / 2 + 0.6 }, `${fmt(g.bustDartAngle)}°`, {
+            anchor: 'middle',
+            accent: 'amber',
+            weight: 'semibold',
+            delay: 1.6,
+            persist: true,
+          }),
+        ],
+      },
+
+      // === 13 ===
+      {
+        id: 'step-13-armhole',
+        stepNumber: 13,
+        title: '畫前後袖襱',
+        formula: '▲ = (C~F)/6；後導引點 = C 點 45° 線上 ▲ + 0.8；前導引點 = F 點 45° 線上 ▲ + 0.5',
+        action: `把 C 到 F 分六等分，一等分是 ▲ = ${fmt(g.tri)} cm。從 C 點往右上 45° 量 ${fmt(g.tri + 0.8)} cm、從 F 點往左上 45° 量 ${fmt(g.tri + 0.5)} cm 做記號。後袖襱從後 SP 貼著背寬線下來，經過記號到腋下點；前袖襱從前 SP 貼著胸寬線到胸褶上端，再從 G 點經過記號到腋下點。`,
+        why: '袖襱是手臂根部的截面，形狀像一顆歪歪的蛋：後面比較直、前面挖得比較深，因為手臂多半往前動。兩個 45° 的記號就是用來控制袖襱底部的圓度。',
+        proTip: `畫完量一下：後袖襱約 ${fmt(g.backArmholeLength)} cm、前袖襱約 ${fmt(g.frontArmholeLength)} cm（不含胸褶開口）。這兩個數字加起來就是 AH，之後畫袖子一定會用到。`,
+        shapes: [
+          path('back-ah-guide', L(C, g.backArmholeGuide), 'construction', {
+            accent: 'indigo',
+            dashArray: '0.35 0.35',
+            duration: 0.4,
+          }),
+          path('front-ah-guide', L(F, g.frontArmholeGuide), 'construction', {
+            accent: 'indigo',
+            dashArray: '0.35 0.35',
+            delay: 0.3,
+            duration: 0.4,
+          }),
+          point('pt-back-ah-guide', g.backArmholeGuide, '', { delay: 0.5, accent: 'indigo' }),
+          point('pt-front-ah-guide', g.frontArmholeGuide, '', { delay: 0.7, accent: 'indigo' }),
+          path('back-armhole', segsToPath(g.backArmhole), 'structure', {
+            accent: 'indigo',
+            delay: 0.9,
+            duration: 1.3,
+          }),
+          path('front-armhole-upper', segsToPath(g.frontArmholeUpper), 'structure', {
+            accent: 'indigo',
+            delay: 2.2,
+            duration: 0.9,
+          }),
+          path('front-armhole-lower', segsToPath(g.frontArmholeLower), 'structure', {
+            accent: 'indigo',
+            delay: 3.0,
+            duration: 0.8,
+          }),
+          point('pt-underarm', sidePoint, '腋下點', {
+            labelOffset: { dx: 0, dy: -1.0 },
+            delay: 3.6,
+          }),
+        ],
+      },
+
+      // === 14 ===
+      {
+        id: 'step-14-waist-darts',
+        stepNumber: 14,
+        title: '分配 6 道腰褶 (a～f)',
+        formula: '總腰褶量 = 身寬 − (W/2 + 3)；a14% b15% c11% d35% e18% f7%',
+        action: `總腰褶量 = ${fmt(TW)} − (${fmt(W)}/2 + 3) = ${fmt(g.waistDartTotal)} cm。依比例分配：${dartList} cm。位置：a 在 BP 正下方（褶尖在 BP 下 2.5 cm）；b 在 F 點往前 1.5 cm；c 在脇邊線；d 在背寬線往後中心 1 cm（褶尖到 G 線）；e 在 E 點往後中心 0.5 cm（褶尖到胸圍線上 2 cm）；f 在後中心線。`,
+        why: '胸圍和腰圍的差不是平均分布的：後腰凹得最深，所以後面的 d 佔最多 (35%)；肚子比較平，前面的 a 只有 14%。把收腰量分散到 6 個地方，布才會順著身體的起伏貼下去，而不是只在脇邊凹一個大彎。',
+        proTip: '原型是「貼身的基準」，不是成品。實際做衣服很少 6 道全收：襯衫可能一道都不收，合身洋裝通常只收 a、d 和脇邊。拖動腰圍數值可以看到褶子即時變寬變窄。',
         shapes: waistDartShapes,
+      },
+
+      // === 15 ===
+      {
+        id: 'step-15-finish',
+        stepNumber: 15,
+        title: '描出完成線並檢查',
+        formula: '檢查：前肩長 = 後肩長 − 肩褶；前後脇邊等長；AH = 前 AH + 後 AH',
+        action: `用較粗的線把真正的外框描一次：領圍、肩線、袖襱、脇邊、腰圍線、前後中心線。檢查三件事：後肩長 ${fmt(g.backShoulderLength)} − 肩褶 ${fmt(g.shoulderDartWidth)} = 前肩長 ${fmt(g.frontShoulderLength)} cm；前後脇邊一樣長；記下 AH ≈ ${fmt(totalAH)} cm。`,
+        why: '原型畫完不是結束，而是所有款式的起點。之後的褶子轉移、衣身變化、袖子和領子，全部從這張圖開始改。要縫在一起的兩條線（前後肩、前後脇邊）如果不等長，後面每一件衣服都會出問題。',
+        proTip: '把原型描到厚紙上剪下來，標上 BP、G 線、腰圍線和各個褶子，之後每次打版直接描邊使用，不用重畫。',
+        shapes: [
+          path('final-back-neck', segsToPath(g.backNeckCurve), 'structure', {
+            accent: 'indigo',
+            strokeWidth: 1.5,
+            duration: 0.5,
+          }),
+          path('final-back-shoulder', L(backSNP, backSP), 'structure', {
+            accent: 'indigo',
+            strokeWidth: 1.5,
+            delay: 0.4,
+            duration: 0.6,
+          }),
+          path('final-back-armhole', segsToPath(g.backArmhole), 'structure', {
+            accent: 'indigo',
+            strokeWidth: 1.5,
+            delay: 0.9,
+            duration: 0.9,
+          }),
+          path('final-side', L(sidePoint, { x: sideX, y: WLy }), 'structure', {
+            accent: 'indigo',
+            strokeWidth: 1.5,
+            delay: 1.7,
+            duration: 0.5,
+          }),
+          path('final-waist', L({ x: 0, y: WLy }, { x: TW, y: WLy }), 'structure', {
+            accent: 'indigo',
+            strokeWidth: 1.5,
+            delay: 2.1,
+            duration: 0.8,
+          }),
+          path('final-cb', L({ x: 0, y: WLy }, A), 'structure', {
+            accent: 'indigo',
+            strokeWidth: 1.5,
+            delay: 2.8,
+            duration: 0.6,
+          }),
+          path('final-cf', L({ x: TW, y: WLy }, FNP), 'structure', {
+            accent: 'indigo',
+            strokeWidth: 1.5,
+            delay: 3.3,
+            duration: 0.6,
+          }),
+          path('final-front-neck', segsToPath(g.frontNeckCurve), 'structure', {
+            accent: 'indigo',
+            strokeWidth: 1.5,
+            delay: 3.8,
+            duration: 0.6,
+          }),
+          path('final-front-shoulder', L(frontSNP, frontSP), 'structure', {
+            accent: 'indigo',
+            strokeWidth: 1.5,
+            delay: 4.3,
+            duration: 0.6,
+          }),
+          path('final-front-armhole-upper', segsToPath(g.frontArmholeUpper), 'structure', {
+            accent: 'indigo',
+            strokeWidth: 1.5,
+            delay: 4.8,
+            duration: 0.6,
+          }),
+          path('final-front-armhole-lower', segsToPath(g.frontArmholeLower), 'structure', {
+            accent: 'indigo',
+            strokeWidth: 1.5,
+            delay: 5.3,
+            duration: 0.6,
+          }),
+          text('lbl-back', { x: backWidth / 2, y: (yBL + WLy) / 2 + 3.2 }, '後片', {
+            anchor: 'middle',
+            size: 'lg',
+            accent: 'slate',
+            weight: 'semibold',
+            delay: 5.6,
+            persist: true,
+          }),
+          text('lbl-front', { x: (chestLineX + TW) / 2 + 2.4, y: (yBL + WLy) / 2 + 5.2 }, '前片', {
+            anchor: 'middle',
+            size: 'lg',
+            accent: 'slate',
+            weight: 'semibold',
+            delay: 5.8,
+            persist: true,
+          }),
+        ],
       },
     ],
   };

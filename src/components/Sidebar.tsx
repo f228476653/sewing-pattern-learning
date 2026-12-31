@@ -58,7 +58,7 @@ export function Sidebar({
               新文化式平面打版
             </h1>
             <p className="text-[11px] font-medium text-slate-500">
-              New Bunka · 第 8 代純系統
+              動畫教學 · New Bunka
             </p>
           </div>
         </div>
@@ -75,7 +75,7 @@ export function Sidebar({
       {/* 課程進度條 */}
       <div className="border-b border-slate-100 bg-slate-50/70 px-4 py-3">
         <div className="mb-1.5 flex items-center justify-between text-[11px]">
-          <span className="font-medium text-slate-600">全站章節建置進度</span>
+          <span className="font-medium text-slate-600">已完成的課程</span>
           <span className="font-mono font-semibold text-indigo-600">
             {IMPLEMENTED_LESSON_COUNT} / {TOTAL_LESSON_COUNT}
           </span>
@@ -87,7 +87,7 @@ export function Sidebar({
           />
         </div>
         <p className="mt-1.5 text-[10px] text-slate-400">
-          從 Beginner 到 Master · 7 大單元完整對標
+          從零開始到獨立打版 · 其餘課程製作中
         </p>
       </div>
 

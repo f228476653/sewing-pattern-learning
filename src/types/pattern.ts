@@ -2,7 +2,7 @@
  * 人體量身參數（單位：公分 cm）
  */
 export interface BodyParams {
-  /** 胸圍 Bust (預設 84 cm) */
+  /** 胸圍 Bust (預設 83 cm，新文化式教科書參考尺寸) */
   B: number;
   /** 背長 Back Length (預設 38 cm) */
   BL: number;
@@ -70,6 +70,8 @@ export interface PatternDimensionLabel {
   delay?: number;
   /** 是否繪製雙向尺寸延伸線 */
   showTicks?: boolean;
+  /** 步驟結束後是否繼續顯示（預設只在當前步驟顯示，避免畫面擁擠） */
+  persist?: boolean;
 }
 
 export interface PatternTextAnnotation {
@@ -83,6 +85,8 @@ export interface PatternTextAnnotation {
   accent?: 'indigo' | 'amber' | 'slate';
   delay?: number;
   weight?: 'normal' | 'medium' | 'semibold' | 'bold';
+  /** 步驟結束後是否繼續顯示（預設只在當前步驟顯示，避免畫面擁擠） */
+  persist?: boolean;
 }
 
 export type PatternShape =

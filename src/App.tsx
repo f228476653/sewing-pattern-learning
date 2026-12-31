@@ -1,92 +1,163 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BookOpenCheck, Menu } from 'lucide-react';
 import { Sidebar } from './components/Sidebar';
-import { ParameterPanel } from './components/ParameterPanel';
-import { PatternCanvas } from './components/PatternCanvas';
+import { DEFAULT_PARAMS, PARAM_LIMITS, ParameterPanel } from './components/ParameterPanel';
+import { PatternCanvas, stepPlaySeconds } from './components/PatternCanvas';
 import { StepExplanation } from './components/StepExplanation';
 import { LessonPlaceholder } from './components/LessonPlaceholder';
-import { ALL_LESSONS, CURRICULUM } from './data/curriculum';
+import { ALL_LESSONS } from './data/curriculum';
 import { buildNewBunkaBodice } from './data/bunkaBodice';
-import type { BodyParams, CurriculumLesson, CurriculumUnit } from './types/pattern';
+import type { BodyParams, CurriculumLesson } from './types/pattern';
 
 const CORE_LESSON_ID = '2-2';
+const PARAMS_STORAGE_KEY = 'spl.bodyParams.v1';
+const NARRATE_STORAGE_KEY = 'spl.narrate.v1';
+
+/** 網址格式：#/2-2 或 #/2-2/5（第 5 步） */
+function parseHash(hash: string): { lessonId: string; step: number } {
+  const [, lessonId = '', stepRaw = ''] = hash.replace(/^#/, '').split('/');
+  const known = ALL_LESSONS.some((entry) => entry.lesson.id === lessonId);
+  const step = Number.parseInt(stepRaw, 10);
+  return {
+    lessonId: known ? lessonId : CORE_LESSON_ID,
+    step: Number.isFinite(step) && step > 0 ? step - 1 : 0,
+  };
+}
+
+function loadParams(): BodyParams {
+  try {
+    const raw = window.localStorage.getItem(PARAMS_STORAGE_KEY);
+    if (!raw) return DEFAULT_PARAMS;
+    const parsed = JSON.parse(raw) as Partial<BodyParams>;
+    const next = { ...DEFAULT_PARAMS };
+    (Object.keys(PARAM_LIMITS) as Array<keyof BodyParams>).forEach((key) => {
+      const value = parsed[key];
+      const { min, max } = PARAM_LIMITS[key];
+      if (typeof value === 'number' && value >= min && value <= max) next[key] = value;
+    });
+    return next;
+  } catch {
+    return DEFAULT_PARAMS;
+  }
+}
+
+const speechSupported = typeof window !== 'undefined' && 'speechSynthesis' in window;
 
 export function App() {
-  const [activeLessonId, setActiveLessonId] = useState<string>(CORE_LESSON_ID);
+  const initial = useMemo(() => parseHash(window.location.hash), []);
+  const [activeLessonId, setActiveLessonId] = useState<string>(initial.lessonId);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [params, setParams] = useState<BodyParams>(loadParams);
 
-  // 即時身體參數（預設標準 9AR 參考尺寸：胸圍 84、背長 38、腰圍 64）
-  const [params, setParams] = useState<BodyParams>({
-    B: 84,
-    BL: 38,
-    W: 64,
-  });
-
-  // 動畫播放與畫布開關狀態
-  const [currentStepIndex, setCurrentStepIndex] = useState(0);
+  const [currentStepIndex, setCurrentStepIndex] = useState(initial.step);
   const [isPlaying, setIsPlaying] = useState(false);
   const [speed, setSpeed] = useState(1);
   const [showGrid, setShowGrid] = useState(true);
   const [showLabels, setShowLabels] = useState(true);
   const [playSeed, setPlaySeed] = useState(1);
+  const [narrate, setNarrate] = useState(
+    () => speechSupported && window.localStorage.getItem(NARRATE_STORAGE_KEY) === '1',
+  );
 
   const activeEntry = useMemo(
     () => ALL_LESSONS.find((entry) => entry.lesson.id === activeLessonId) ?? ALL_LESSONS[0],
     [activeLessonId],
   );
+  const isCore = activeLessonId === CORE_LESSON_ID;
 
   const bodiceDraft = useMemo(() => buildNewBunkaBodice(params), [params]);
   const totalSteps = bodiceDraft.steps.length;
+  const stepIndex = Math.min(currentStepIndex, totalSteps - 1);
+  const draftRef = useRef(bodiceDraft);
+  draftRef.current = bodiceDraft;
 
-  // 自動播放定時推進步驟
+  // 記住使用者的尺寸與朗讀設定
   useEffect(() => {
-    if (!isPlaying || activeLessonId !== CORE_LESSON_ID) return;
-    const stepDurationMs = Math.round(2900 / speed);
-    const timer = window.setTimeout(() => {
-      if (currentStepIndex < totalSteps - 1) {
-        setCurrentStepIndex((prev) => prev + 1);
-      } else {
-        setIsPlaying(false);
-      }
-    }, stepDurationMs);
-    return () => window.clearTimeout(timer);
-  }, [isPlaying, currentStepIndex, totalSteps, speed, activeLessonId]);
+    try {
+      window.localStorage.setItem(PARAMS_STORAGE_KEY, JSON.stringify(params));
+    } catch {
+      /* 無法寫入時略過 */
+    }
+  }, [params]);
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(NARRATE_STORAGE_KEY, narrate ? '1' : '0');
+    } catch {
+      /* 無法寫入時略過 */
+    }
+  }, [narrate]);
 
-  const handleSelectLesson = (lesson: CurriculumLesson, _unit: CurriculumUnit) => {
+  // 網址跟著課程與步驟走，方便分享或重新整理後回到同一步
+  useEffect(() => {
+    const next = isCore ? `#/${activeLessonId}/${stepIndex + 1}` : `#/${activeLessonId}`;
+    if (window.location.hash !== next) window.history.replaceState(null, '', next);
+  }, [activeLessonId, stepIndex, isCore]);
+  useEffect(() => {
+    const onHashChange = () => {
+      const parsed = parseHash(window.location.hash);
+      setActiveLessonId(parsed.lessonId);
+      setCurrentStepIndex(parsed.step);
+      setIsPlaying(false);
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
+
+  // 語音朗讀目前步驟（只在換步驟或重播時唸，拖動尺寸不重唸）
+  useEffect(() => {
+    if (!speechSupported) return undefined;
+    window.speechSynthesis.cancel();
+    if (!narrate || !isCore) return undefined;
+    const step = draftRef.current.steps[stepIndex];
+    const utterance = new SpeechSynthesisUtterance(`${step.title}。${step.action}`);
+    utterance.lang = 'zh-TW';
+    utterance.rate = Math.min(1.6, Math.max(0.7, speed));
+    window.speechSynthesis.speak(utterance);
+    return () => window.speechSynthesis.cancel();
+  }, [narrate, isCore, stepIndex, playSeed, speed]);
+
+  // 自動播放：線畫完、字幕讀完（有開朗讀就等唸完）再進下一步
+  useEffect(() => {
+    if (!isPlaying || !isCore) return undefined;
+    let timer = 0;
+    const advance = () => {
+      if (narrate && speechSupported && window.speechSynthesis.speaking) {
+        timer = window.setTimeout(advance, 300);
+        return;
+      }
+      if (stepIndex < totalSteps - 1) setCurrentStepIndex(stepIndex + 1);
+      else setIsPlaying(false);
+    };
+    const waitMs = (stepPlaySeconds(draftRef.current.steps[stepIndex]) / speed) * 1000;
+    timer = window.setTimeout(advance, waitMs);
+    return () => window.clearTimeout(timer);
+  }, [isPlaying, isCore, stepIndex, totalSteps, speed, narrate, playSeed]);
+
+  const handleSelectLesson = (lesson: CurriculumLesson) => {
     setActiveLessonId(lesson.id);
+    setCurrentStepIndex(0);
     setIsPlaying(false);
   };
 
-  const handleJumpToCore = () => {
-    const coreUnit = CURRICULUM.find((u) => u.id === 'unit-2');
-    const coreLesson = coreUnit?.lessons.find((l) => l.id === CORE_LESSON_ID);
-    if (coreUnit && coreLesson) {
-      setActiveLessonId(CORE_LESSON_ID);
-      setIsPlaying(false);
-    }
-  };
-
-  const handleTogglePlay = () => {
+  const handleTogglePlay = useCallback(() => {
     if (isPlaying) {
       setIsPlaying(false);
       return;
     }
-    if (currentStepIndex >= totalSteps - 1) {
-      setCurrentStepIndex(0);
-      setPlaySeed((s) => s + 1);
-    }
+    if (stepIndex >= totalSteps - 1) setCurrentStepIndex(0);
+    setPlaySeed((s) => s + 1);
     setIsPlaying(true);
-  };
+  }, [isPlaying, stepIndex, totalSteps]);
 
-  const handlePrevStep = () => {
+  const handlePrevStep = useCallback(() => {
     setIsPlaying(false);
-    setCurrentStepIndex((prev) => Math.max(0, prev - 1));
-  };
+    setCurrentStepIndex(Math.max(0, stepIndex - 1));
+  }, [stepIndex]);
 
-  const handleNextStep = () => {
+  const handleNextStep = useCallback(() => {
     setIsPlaying(false);
-    setCurrentStepIndex((prev) => Math.min(totalSteps - 1, prev + 1));
-  };
+    setCurrentStepIndex(Math.min(totalSteps - 1, stepIndex + 1));
+  }, [stepIndex, totalSteps]);
 
   const handleReplay = () => {
     setCurrentStepIndex(0);
@@ -100,9 +171,29 @@ export function App() {
     setPlaySeed((s) => s + 1);
   };
 
+  // 鍵盤：空白鍵播放／暫停，左右鍵換步驟
+  useEffect(() => {
+    if (!isCore) return undefined;
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (event.key === ' ' && tag !== 'BUTTON') {
+        event.preventDefault();
+        handleTogglePlay();
+      } else if (event.key === 'ArrowRight') {
+        handleNextStep();
+      } else if (event.key === 'ArrowLeft') {
+        handlePrevStep();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isCore, handleTogglePlay, handleNextStep, handlePrevStep]);
+
   return (
-    <div className="flex h-screen w-full overflow-hidden bg-[#FAF9F6] text-slate-800">
-      {/* 左側可摺疊課程側邊欄 */}
+    <div className="flex h-dvh w-full overflow-hidden bg-[#FAF9F6] text-slate-800">
       <Sidebar
         activeLessonId={activeLessonId}
         onSelectLesson={handleSelectLesson}
@@ -110,65 +201,56 @@ export function App() {
         onCloseMobile={() => setMobileMenuOpen(false)}
       />
 
-      {/* 右側主工作區 */}
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        {/* 頂部章節導覽列 */}
-        <header className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-200/90 bg-white/95 px-4 py-2.5 backdrop-blur-xs">
+        <header className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-200 bg-white px-3 py-2.5 sm:px-5">
           <div className="flex min-w-0 items-center gap-2.5">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              className="rounded-lg border border-slate-200 p-1.5 text-slate-600 hover:bg-slate-50 lg:hidden"
-              aria-label="開啟章節目錄"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 lg:hidden"
+              aria-label="開啟課程目錄"
             >
               <Menu className="h-4 w-4" />
             </button>
             <div className="min-w-0">
-              <div className="flex items-center gap-2 text-[11px] font-medium text-slate-500">
+              <p className="truncate text-[11px] font-medium text-slate-500">
                 <span className="text-indigo-600">{activeEntry.unit.number}</span>
-                <span>/</span>
-                <span className="truncate">{activeEntry.unit.title}</span>
-              </div>
-              <h2 className="truncate text-sm font-bold text-slate-900 sm:text-base">
-                <span className="mr-1.5 font-mono text-indigo-600">
-                  {activeEntry.lesson.code}
-                </span>
+                <span className="mx-1.5">/</span>
+                {activeEntry.unit.title}
+              </p>
+              <h1 className="truncate text-sm font-bold text-slate-900 sm:text-base">
+                <span className="mr-1.5 font-mono text-indigo-600">{activeEntry.lesson.code}</span>
                 {activeEntry.lesson.title}
-              </h2>
+              </h1>
             </div>
           </div>
 
-          <div className="flex shrink-0 items-center gap-2">
-            {activeEntry.lesson.implemented ? (
-              <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700">
-                <BookOpenCheck className="h-3 w-3" />
-                互動教學已上線
-              </span>
-            ) : (
-              <span className="inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold text-amber-700">
-                建置中
-              </span>
-            )}
-          </div>
+          {activeEntry.lesson.implemented ? (
+            <span className="hidden shrink-0 items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 sm:inline-flex">
+              <BookOpenCheck className="h-3 w-3" />
+              動畫教學
+            </span>
+          ) : (
+            <span className="hidden shrink-0 items-center rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold text-amber-700 sm:inline-flex">
+              製作中
+            </span>
+          )}
         </header>
 
-        {/* 主內容滾動區 */}
-        <main className="flex-1 overflow-y-auto px-3 py-3 sm:px-5 sm:py-4">
-          {activeLessonId === CORE_LESSON_ID ? (
-            <div className="mx-auto flex max-w-[1440px] flex-col gap-3.5">
-              {/* 即時參數輸入面板 */}
-              <ParameterPanel params={params} onChange={setParams} />
-
-              {/* 畫布與深度解說雙欄佈局 */}
-              <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_390px]">
+        <main className="flex-1 overflow-x-hidden overflow-y-auto px-3 py-3 sm:px-5 sm:py-4">
+          {isCore ? (
+            <div className="mx-auto grid max-w-[1500px] items-start gap-4 xl:grid-cols-[minmax(0,1fr)_380px]">
+              <div className="flex min-w-0 flex-col gap-3">
                 <PatternCanvas
                   draft={bodiceDraft}
-                  currentStepIndex={currentStepIndex}
+                  currentStepIndex={stepIndex}
                   isPlaying={isPlaying}
                   speed={speed}
                   showGrid={showGrid}
                   showLabels={showLabels}
                   playSeed={playSeed}
+                  narrate={narrate}
+                  narrateSupported={speechSupported}
                   onTogglePlay={handleTogglePlay}
                   onPrevStep={handlePrevStep}
                   onNextStep={handleNextStep}
@@ -177,20 +259,27 @@ export function App() {
                   onChangeSpeed={setSpeed}
                   onToggleGrid={() => setShowGrid((g) => !g)}
                   onToggleLabels={() => setShowLabels((l) => !l)}
+                  onToggleNarrate={() => setNarrate((n) => !n)}
                 />
-
-                <StepExplanation
-                  draft={bodiceDraft}
-                  currentStepIndex={currentStepIndex}
-                  onSelectStep={handleSelectStep}
-                />
+                <ParameterPanel params={params} onChange={setParams} />
+                <p className="hidden px-1 text-[11px] text-slate-400 lg:block">
+                  鍵盤：空白鍵 播放／暫停　← → 上一步／下一步
+                </p>
               </div>
+
+              <StepExplanation
+                draft={bodiceDraft}
+                currentStepIndex={stepIndex}
+                onSelectStep={handleSelectStep}
+              />
             </div>
           ) : (
             <LessonPlaceholder
               unit={activeEntry.unit}
               lesson={activeEntry.lesson}
-              onJumpToCore={handleJumpToCore}
+              onJumpToCore={() =>
+                handleSelectLesson(ALL_LESSONS.find((e) => e.lesson.id === CORE_LESSON_ID)!.lesson)
+              }
             />
           )}
         </main>
