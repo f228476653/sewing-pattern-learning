@@ -8,7 +8,13 @@ export interface BodyParams {
   BL: number;
   /** 腰圍 Waist (預設 64 cm) */
   W: number;
+  /** 袖長 Sleeve Length (預設 52 cm) */
+  SL?: number;
+  /** 臀圍 Hip (預設 91 cm) */
+  H?: number;
 }
+
+export type ParamKey = keyof BodyParams;
 
 /**
  * SVG 線段繪製語意角色
@@ -39,6 +45,15 @@ export interface PatternPathShape {
   isSymbol?: boolean;
   /** 填色（如褶道半透明區域） */
   fill?: string;
+  /** 只在自己的步驟顯示，下一步就消失（用於示意用的暫時圖形，例如「要轉動的那一片」） */
+  transient?: boolean;
+  /**
+   * 整片移動動畫：圖形的 d 是「最後的位置」，播放時從偏移的位置移回來。
+   * 用於褶子轉移（旋轉法）、剪開展開等「紙型在動」的步驟。
+   */
+  motion?:
+    | { kind: 'rotate'; cx: number; cy: number; fromDeg: number }
+    | { kind: 'translate'; fromDx: number; fromDy: number };
 }
 
 export interface PatternPointMarker {
@@ -136,6 +151,19 @@ export interface PatternDraft {
   summaryMetrics: Array<{ label: string; formula: string; value: string }>;
   /** 有序的製圖教學步驟 */
   steps: PatternStep[];
+  /** 底圖：一開始就淡淡顯示的圖（例如原型），不屬於任何步驟 */
+  base?: PatternShape[];
+}
+
+/**
+ * 一課的模組。每課一個檔案：src/lessons/<課號>.ts，default export 這個物件。
+ */
+export interface LessonModule {
+  /** 課號，必須與 curriculum.ts 的 id 以及檔名相同，例如 '3-2' */
+  id: string;
+  /** 這一課用得到的量身尺寸（決定尺寸面板顯示哪些欄位）；不填代表不需要尺寸 */
+  paramKeys?: ParamKey[];
+  build: (params: BodyParams) => PatternDraft;
 }
 
 export type LessonLevel = 'Beginner' | 'Intermediate' | 'Advanced' | 'Master';

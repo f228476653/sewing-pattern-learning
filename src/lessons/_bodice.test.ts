@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { computeBodiceGeometry, WAIST_DART_RATIO } from '../bunkaBodiceGeometry';
-import { buildNewBunkaBodice } from '../bunkaBodice';
-import { stepDrawSeconds } from '../../components/PatternCanvas';
+import { computeBodiceGeometry, WAIST_DART_RATIO } from './_bodiceGeometry';
+import { buildNewBunkaBodice } from './_bodiceSteps';
+import { stepDrawSeconds } from '../components/PatternCanvas';
 
 /**
  * 參考尺寸：B = 83、W = 64、背長 = 38（新文化式教科書示範尺寸）。

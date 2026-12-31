@@ -1,10 +1,11 @@
 import type { CurriculumUnit } from '../types/pattern';
+import { IMPLEMENTED_LESSON_IDS } from '../lessons/registry';
 
 /**
  * 純日本新文化式平面打版（New Bunka Pattern Making）7 大單元完整課程目錄
  * 嚴格排除舊文化式內容，對標專業服裝打版教材架構。
  */
-export const CURRICULUM: CurriculumUnit[] = [
+const RAW_CURRICULUM: CurriculumUnit[] = [
   {
     id: 'unit-1',
     number: '單元一',
@@ -101,24 +102,14 @@ export const CURRICULUM: CurriculumUnit[] = [
         estimatedMinutes: 35,
       },
       {
-        id: '2-3',
-        code: '2-3',
-        title: '新文化式男子原型',
+        id: '2-5',
+        code: '2-5',
+        title: '新文化式袖原型',
         level: 'Intermediate',
         implemented: false,
-        description: '針對男性寬肩、平坦胸廓與較寬袖襱特徵，推導新文化式成人男子上衣原型。',
-        keyPoints: ['男子原型寬鬆量與背長比例設定', '無胸褶結構與肩線角度差異', '前後領圍與袖襱線條的動態平衡'],
+        description: '從身片的袖襱長度 (AH) 畫出袖山、袖寬與袖下線，是所有袖子變化的基礎。',
+        keyPoints: ['袖山高由身片袖襱決定', '前 AH、後 AH 斜線定出袖寬', '袖山弧線與袖襱的吃勢'],
         estimatedMinutes: 25,
-      },
-      {
-        id: '2-4',
-        code: '2-4',
-        title: '新文化式兒童原型（身高90cm）',
-        level: 'Intermediate',
-        implemented: false,
-        description: '解析幼兒圓柱軀幹與較大頭圍比例下的新文化式兒童原型製圖法。',
-        keyPoints: ['兒童體型無腰身與腹部隆起特徵', '頭圍與領圍寬度的安全活動量', '平整袖襱與肩線設計'],
-        estimatedMinutes: 20,
       },
     ],
   },
@@ -236,6 +227,15 @@ export const CURRICULUM: CurriculumUnit[] = [
     ],
   },
 ];
+
+/** 「是否已完成」不用手動維護：src/lessons/ 底下有對應檔案就算完成 */
+export const CURRICULUM: CurriculumUnit[] = RAW_CURRICULUM.map((unit) => ({
+  ...unit,
+  lessons: unit.lessons.map((lesson) => ({
+    ...lesson,
+    implemented: IMPLEMENTED_LESSON_IDS.has(lesson.id),
+  })),
+}));
 
 export const ALL_LESSONS = CURRICULUM.flatMap((unit) =>
   unit.lessons.map((lesson) => ({ unit, lesson })),

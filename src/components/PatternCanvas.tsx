@@ -1,5 +1,5 @@
-import { useMemo } from 'react';
-import { motion } from 'framer-motion';
+import { useEffect, useMemo, useRef, type ReactNode } from 'react';
+import { animate, motion } from 'framer-motion';
 import {
   ChevronLeft,
   ChevronRight,
@@ -77,6 +77,38 @@ export function stepPlaySeconds(step: PatternStep): number {
   return stepDrawSeconds(step) + reading;
 }
 
+type ShapeMotion = NonNullable<PatternPathShape['motion']>;
+
+/** 讓一組圖形從偏移的位置（旋轉或平移）移回原位：用於褶子轉移、剪開展開 */
+function MovingGroup({
+  move,
+  delay,
+  duration,
+  children,
+}: {
+  move: ShapeMotion;
+  delay: number;
+  duration: number;
+  children: ReactNode;
+}) {
+  const ref = useRef<SVGGElement>(null);
+  useEffect(() => {
+    const apply = (p: number) => {
+      const rest = 1 - p;
+      const value =
+        move.kind === 'rotate'
+          ? `rotate(${(move.fromDeg * rest).toFixed(3)} ${move.cx} ${move.cy})`
+          : `translate(${(move.fromDx * rest).toFixed(3)} ${(move.fromDy * rest).toFixed(3)})`;
+      ref.current?.setAttribute('transform', value);
+    };
+    apply(0);
+    const controls = animate(0, 1, { delay, duration, ease: 'easeInOut', onUpdate: apply });
+    return () => controls.stop();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  return <g ref={ref}>{children}</g>;
+}
+
 export function PatternCanvas({
   draft,
   currentStepIndex,
@@ -101,23 +133,39 @@ export function PatternCanvas({
   const vbString = `${viewBox.minX} ${viewBox.minY} ${viewBox.width} ${viewBox.height}`;
 
   const gridLines = useMemo(() => {
-    const startX = Math.floor(viewBox.minX);
-    const endX = Math.ceil(viewBox.minX + viewBox.width);
-    const startY = Math.floor(viewBox.minY);
-    const endY = Math.ceil(viewBox.minY + viewBox.height);
+    // 格線畫得比版型範圍大，畫布兩側留白的地方也有方格
+    const padX = Math.ceil(viewBox.height * 1.2);
+    const padY = Math.ceil(viewBox.width * 0.6);
+    const startX = Math.floor(viewBox.minX) - padX;
+    const endX = Math.ceil(viewBox.minX + viewBox.width) + padX;
+    const startY = Math.floor(viewBox.minY) - padY;
+    const endY = Math.ceil(viewBox.minY + viewBox.height) + padY;
     const xs: number[] = [];
     const ys: number[] = [];
-    for (let x = startX; x <= endX; x += 1) xs.push(x);
-    for (let y = startY; y <= endY; y += 1) ys.push(y);
+    // 畫布很大時只畫 5 cm 的粗格，避免格線太密
+    const stepSize = viewBox.width > 110 ? 5 : 1;
+    const from = (n: number) => Math.ceil(n / stepSize) * stepSize;
+    for (let x = from(startX); x <= endX; x += stepSize) xs.push(x);
+    for (let y = from(startY); y <= endY; y += stepSize) ys.push(y);
     return { startX, endX, startY, endY, xs, ys };
   }, [viewBox]);
 
   const animScale = 1 / speed;
+  // 畫布越寬（例如大衣、斗篷），線寬與字級跟著放大，縮到螢幕上才看得清楚
+  const k = Math.min(3, Math.max(1, viewBox.width / 63));
+  const dashK = (d?: string): string | undefined =>
+    d && k !== 1
+      ? d
+          .split(/\s+/)
+          .map((n) => (parseFloat(n) * k).toFixed(2))
+          .join(' ')
+      : d;
 
   const renderPath = (shape: PatternPathShape, isActive: boolean, stepIdx: number) => {
     const weight = shape.strokeWidth ?? 1;
     const dash = shape.dashArray ?? (shape.role === 'construction' ? '0.7 0.5' : undefined);
 
+    if (!isActive && shape.transient) return null;
     if (!isActive) {
       let stroke = '#1E293B';
       let strokeWidth = 0.22 * weight;
@@ -149,8 +197,8 @@ export function PatternCanvas({
           d={shape.d}
           fill={fill}
           stroke={stroke}
-          strokeWidth={strokeWidth}
-          strokeDasharray={dash}
+          strokeWidth={strokeWidth * k}
+          strokeDasharray={dashK(dash)}
           strokeLinecap="round"
           strokeLinejoin="round"
           opacity={opacity}
@@ -170,13 +218,30 @@ export function PatternCanvas({
       strokeLinejoin: 'round' as const,
     };
 
+    // 整片移動（旋轉／平移）：圖形直接出現，再移到最後的位置
+    if (shape.motion) {
+      return (
+        <MovingGroup key={key} move={shape.motion} delay={delay + 0.35 * animScale} duration={duration}>
+          <motion.path
+            {...common}
+            fill={shape.fill ?? 'none'}
+            strokeWidth={strokeWidth * k}
+            strokeDasharray={dashK(dash)}
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            transition={{ duration: 0.3 * animScale, delay }}
+          />
+        </MovingGroup>
+      );
+    }
+
     if (shape.isSymbol) {
       return (
         <motion.path
           key={key}
           {...common}
           fill="none"
-          strokeWidth={0.18}
+          strokeWidth={0.18 * k}
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           transition={{ duration: 0.25 * animScale, delay }}
@@ -191,7 +256,7 @@ export function PatternCanvas({
           <motion.path
             {...common}
             fill="none"
-            strokeWidth={strokeWidth}
+            strokeWidth={strokeWidth * k}
             initial={{ pathLength: 0, opacity: 0.9 }}
             animate={{ pathLength: 1, opacity: 0 }}
             transition={{
@@ -202,8 +267,8 @@ export function PatternCanvas({
           <motion.path
             {...common}
             fill="none"
-            strokeWidth={strokeWidth}
-            strokeDasharray={dash}
+            strokeWidth={strokeWidth * k}
+            strokeDasharray={dashK(dash)}
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             transition={{ duration: 0.3 * animScale, delay: delay + duration * 0.85 }}
@@ -227,7 +292,7 @@ export function PatternCanvas({
         <motion.path
           {...common}
           fill="none"
-          strokeWidth={strokeWidth}
+          strokeWidth={strokeWidth * k}
           initial={{ pathLength: 0, opacity: 0 }}
           animate={{ pathLength: 1, opacity: 1 }}
           transition={{
@@ -257,14 +322,14 @@ export function PatternCanvas({
       <>
         {!shape.hideDot && (
           <>
-            {isActive && <circle cx={shape.x} cy={shape.y} r={0.8} fill={color} opacity={0.18} />}
+            {isActive && <circle cx={shape.x} cy={shape.y} r={0.8 * k} fill={color} opacity={0.18} />}
             <circle
               cx={shape.x}
               cy={shape.y}
-              r={isActive ? 0.34 : 0.22}
+              r={(isActive ? 0.34 : 0.22) * k}
               fill={color}
               stroke="#FFFFFF"
-              strokeWidth={0.1}
+              strokeWidth={0.1 * k}
             />
           </>
         )}
@@ -273,10 +338,10 @@ export function PatternCanvas({
             x={shape.x + dx}
             y={shape.y + dy}
             textAnchor={shape.anchor ?? 'middle'}
-            fontSize={isActive ? 1.3 : 1.05}
+            fontSize={(isActive ? 1.3 : 1.05) * k}
             fontWeight={isActive ? 700 : 600}
             fill={textColor}
-            strokeWidth={0.4}
+            strokeWidth={0.4 * k}
             {...haloText}
           >
             {shape.label}
@@ -301,7 +366,7 @@ export function PatternCanvas({
 
   const renderDimension = (shape: PatternDimensionLabel, isActive: boolean, stepIdx: number) => {
     if (!showLabels) return null;
-    if (!isActive && !shape.persist) return null;
+    if (!isActive && !shape.persist && stepIdx >= 0) return null;
 
     const accent = shape.accent ?? 'indigo';
     const stroke = isActive ? ACCENT_HEX[accent] : '#94A3B8';
@@ -309,7 +374,7 @@ export function PatternCanvas({
     const mx = (shape.x1 + shape.x2) / 2 + (shape.offset?.dx ?? 0);
     const my = (shape.y1 + shape.y2) / 2 + (shape.offset?.dy ?? 0);
     const isVert = shape.orientation === 'vertical';
-    const tick = 0.45;
+    const tick = 0.45 * k;
 
     const inner = (
       <g>
@@ -319,7 +384,7 @@ export function PatternCanvas({
           x2={shape.x2}
           y2={shape.y2}
           stroke={stroke}
-          strokeWidth={0.12}
+          strokeWidth={0.12 * k}
         />
         {(shape.showTicks ?? true) && (
           <>
@@ -329,7 +394,7 @@ export function PatternCanvas({
               x2={isVert ? shape.x1 + tick : shape.x1}
               y2={isVert ? shape.y1 : shape.y1 + tick}
               stroke={stroke}
-              strokeWidth={0.12}
+              strokeWidth={0.12 * k}
             />
             <line
               x1={isVert ? shape.x2 - tick : shape.x2}
@@ -337,7 +402,7 @@ export function PatternCanvas({
               x2={isVert ? shape.x2 + tick : shape.x2}
               y2={isVert ? shape.y2 : shape.y2 + tick}
               stroke={stroke}
-              strokeWidth={0.12}
+              strokeWidth={0.12 * k}
             />
           </>
         )}
@@ -346,10 +411,10 @@ export function PatternCanvas({
           y={my}
           textAnchor="middle"
           dominantBaseline="central"
-          fontSize={1.15}
+          fontSize={1.15 * k}
           fontWeight={600}
           fill={textFill}
-          strokeWidth={0.5}
+          strokeWidth={0.5 * k}
           transform={isVert ? `rotate(-90 ${mx} ${my})` : undefined}
           {...haloText}
         >
@@ -374,7 +439,7 @@ export function PatternCanvas({
 
   const renderText = (shape: PatternTextAnnotation, isActive: boolean, stepIdx: number) => {
     if (!showLabels) return null;
-    if (!isActive && !shape.persist) return null;
+    if (!isActive && !shape.persist && stepIdx >= 0) return null;
     const fontSizeMap = { sm: 1.1, md: 1.3, lg: 1.7 };
     const fill = isActive ? ACCENT_TEXT[shape.accent ?? 'slate'] : '#64748B';
 
@@ -383,10 +448,10 @@ export function PatternCanvas({
         x={shape.x}
         y={shape.y}
         textAnchor={shape.anchor ?? 'start'}
-        fontSize={fontSizeMap[shape.size ?? 'sm']}
+        fontSize={fontSizeMap[shape.size ?? 'sm'] * k}
         fontWeight={shape.weight === 'bold' ? 700 : shape.weight === 'semibold' ? 600 : 500}
         fill={fill}
-        strokeWidth={0.4}
+        strokeWidth={0.4 * k}
         {...haloText}
       >
         {shape.text}
@@ -504,6 +569,12 @@ export function PatternCanvas({
                   />
                 );
               })}
+            </g>
+          )}
+
+          {draft.base && (
+            <g opacity={0.5} aria-hidden="true">
+              {draft.base.map((shape) => renderShape(shape, false, -1))}
             </g>
           )}
 

@@ -87,7 +87,7 @@ export function Sidebar({
           />
         </div>
         <p className="mt-1.5 text-[10px] text-slate-400">
-          從零開始到獨立打版 · 其餘課程製作中
+          從零開始到獨立打版 · 成人女子
         </p>
       </div>
 
