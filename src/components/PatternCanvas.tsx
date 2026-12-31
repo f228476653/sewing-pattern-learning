@@ -8,6 +8,8 @@ import {
   Play,
   RotateCcw,
   Tag,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import type {
   PatternDimensionLabel,
@@ -15,6 +17,7 @@ import type {
   PatternPathShape,
   PatternPointMarker,
   PatternShape,
+  PatternStep,
   PatternTextAnnotation,
 } from '../types/pattern';
 
@@ -26,6 +29,10 @@ interface PatternCanvasProps {
   showGrid: boolean;
   showLabels: boolean;
   playSeed: number;
+  /** 是否開啟語音朗讀 */
+  narrate: boolean;
+  /** 瀏覽器是否支援語音朗讀 */
+  narrateSupported: boolean;
   onTogglePlay: () => void;
   onPrevStep: () => void;
   onNextStep: () => void;
@@ -34,6 +41,7 @@ interface PatternCanvasProps {
   onChangeSpeed: (speed: number) => void;
   onToggleGrid: () => void;
   onToggleLabels: () => void;
+  onToggleNarrate: () => void;
 }
 
 const ACCENT_HEX = {
@@ -41,8 +49,33 @@ const ACCENT_HEX = {
   amber: '#D97706',
   slate: '#334155',
 };
+const ACCENT_TEXT = {
+  indigo: '#3730A3',
+  amber: '#B45309',
+  slate: '#334155',
+};
 
 const SPEEDS = [0.5, 1, 1.5, 2];
+const DEFAULT_PATH_DURATION = 0.65;
+const PAPER = '#FAF9F6';
+
+/** 一個步驟的線條全部畫完需要幾秒（1x 速度） */
+export function stepDrawSeconds(step: PatternStep): number {
+  let end = 0.6;
+  for (const shape of step.shapes) {
+    const delay = shape.delay ?? 0;
+    const duration =
+      shape.kind === 'path' ? (shape.isSymbol ? 0.25 : (shape.duration ?? DEFAULT_PATH_DURATION)) : 0.4;
+    end = Math.max(end, delay + duration);
+  }
+  return end;
+}
+
+/** 自動播放時，一個步驟停留幾秒（畫完 + 閱讀字幕的時間，1x 速度） */
+export function stepPlaySeconds(step: PatternStep): number {
+  const reading = 1.5 + Math.min(5, step.action.length * 0.03);
+  return stepDrawSeconds(step) + reading;
+}
 
 export function PatternCanvas({
   draft,
@@ -52,6 +85,8 @@ export function PatternCanvas({
   showGrid,
   showLabels,
   playSeed,
+  narrate,
+  narrateSupported,
   onTogglePlay,
   onPrevStep,
   onNextStep,
@@ -60,16 +95,16 @@ export function PatternCanvas({
   onChangeSpeed,
   onToggleGrid,
   onToggleLabels,
+  onToggleNarrate,
 }: PatternCanvasProps) {
   const { viewBox, steps } = draft;
   const vbString = `${viewBox.minX} ${viewBox.minY} ${viewBox.width} ${viewBox.height}`;
 
-  // 輔助方格紙範圍（取整數公分範圍）
   const gridLines = useMemo(() => {
-    const startX = Math.floor(viewBox.minX / 5) * 5;
-    const endX = Math.ceil((viewBox.minX + viewBox.width) / 5) * 5;
-    const startY = Math.floor(viewBox.minY / 5) * 5;
-    const endY = Math.ceil((viewBox.minY + viewBox.height) / 5) * 5;
+    const startX = Math.floor(viewBox.minX);
+    const endX = Math.ceil(viewBox.minX + viewBox.width);
+    const startY = Math.floor(viewBox.minY);
+    const endY = Math.ceil(viewBox.minY + viewBox.height);
     const xs: number[] = [];
     const ys: number[] = [];
     for (let x = startX; x <= endX; x += 1) xs.push(x);
@@ -80,54 +115,37 @@ export function PatternCanvas({
   const animScale = 1 / speed;
 
   const renderPath = (shape: PatternPathShape, isActive: boolean, stepIdx: number) => {
-    // 已完成步驟降權為穩定色，當前步驟高亮呈現
-    let stroke = '#1E293B';
-    let strokeWidth = 0.24 * (shape.strokeWidth ?? 1);
-    let opacity = 1;
-    let fill = shape.fill ?? 'none';
+    const weight = shape.strokeWidth ?? 1;
+    const dash = shape.dashArray ?? (shape.role === 'construction' ? '0.7 0.5' : undefined);
 
-    if (isActive) {
-      stroke = shape.accent === 'amber' ? ACCENT_HEX.amber : ACCENT_HEX.indigo;
-      strokeWidth = shape.role === 'construction' ? 0.2 : 0.34 * (shape.strokeWidth ?? 1);
-      opacity = 1;
-    } else {
+    if (!isActive) {
+      let stroke = '#1E293B';
+      let strokeWidth = 0.22 * weight;
+      let opacity = 0.9;
+      let fill = 'none';
       switch (shape.role) {
         case 'construction':
-          stroke = '#CBD5E1';
-          strokeWidth = 0.16;
-          opacity = 0.9;
-          fill = 'none';
+          stroke = '#94A3B8';
+          strokeWidth = 0.13;
+          opacity = 0.8;
           break;
         case 'structure':
-          stroke = '#1E293B';
-          strokeWidth = 0.24 * (shape.strokeWidth ?? 1);
-          opacity = 0.88;
-          fill = 'none';
           break;
         case 'dart':
           stroke = '#475569';
-          strokeWidth = 0.2;
-          opacity = 0.82;
-          fill = shape.fill ? 'rgba(71, 85, 105, 0.06)' : 'none';
+          strokeWidth = 0.18;
+          fill = shape.fill ? 'rgba(71, 85, 105, 0.07)' : 'none';
           break;
         case 'dimension':
+          if (!showLabels) return null;
           stroke = '#94A3B8';
-          strokeWidth = 0.15;
-          opacity = showLabels ? 0.65 : 0;
-          fill = 'none';
+          strokeWidth = 0.13;
+          opacity = 0.7;
           break;
       }
-    }
-
-    if (shape.role === 'dimension' && !showLabels && !isActive) return null;
-
-    const dash =
-      shape.dashArray ?? (shape.role === 'construction' ? '0.75 0.5' : undefined);
-
-    if (!isActive) {
       return (
         <path
-          key={`prev-${stepIdx}-${shape.id}`}
+          key={`done-${stepIdx}-${shape.id}`}
           d={shape.d}
           fill={fill}
           stroke={stroke}
@@ -140,40 +158,98 @@ export function PatternCanvas({
       );
     }
 
-    // 當前高亮步驟使用 Framer Motion pathLength 一筆一劃繪製
+    const stroke = shape.accent === 'amber' ? ACCENT_HEX.amber : ACCENT_HEX.indigo;
+    const strokeWidth = shape.role === 'construction' ? 0.2 : 0.34 * weight;
     const delay = (shape.delay ?? 0) * animScale;
-    const duration = (shape.duration ?? 0.65) * animScale;
+    const duration = (shape.duration ?? DEFAULT_PATH_DURATION) * animScale;
+    const key = `active-${playSeed}-${stepIdx}-${shape.id}`;
+    const common = {
+      d: shape.d,
+      stroke,
+      strokeLinecap: 'round' as const,
+      strokeLinejoin: 'round' as const,
+    };
+
+    if (shape.isSymbol) {
+      return (
+        <motion.path
+          key={key}
+          {...common}
+          fill="none"
+          strokeWidth={0.18}
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          transition={{ duration: 0.25 * animScale, delay }}
+        />
+      );
+    }
+
+    // 虛線：pathLength 動畫會蓋掉 strokeDasharray，所以先用實線「筆跡」畫過去，再淡入真正的虛線
+    if (dash) {
+      return (
+        <g key={key}>
+          <motion.path
+            {...common}
+            fill="none"
+            strokeWidth={strokeWidth}
+            initial={{ pathLength: 0, opacity: 0.9 }}
+            animate={{ pathLength: 1, opacity: 0 }}
+            transition={{
+              pathLength: { duration, delay, ease: 'easeInOut' },
+              opacity: { duration: 0.3 * animScale, delay: delay + duration },
+            }}
+          />
+          <motion.path
+            {...common}
+            fill="none"
+            strokeWidth={strokeWidth}
+            strokeDasharray={dash}
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            transition={{ duration: 0.3 * animScale, delay: delay + duration * 0.85 }}
+          />
+        </g>
+      );
+    }
 
     return (
-      <motion.path
-        key={`active-${playSeed}-${stepIdx}-${shape.id}`}
-        d={shape.d}
-        fill={fill}
-        stroke={stroke}
-        strokeWidth={strokeWidth}
-        strokeDasharray={dash}
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        initial={shape.isSymbol ? { opacity: 0, scale: 0.9 } : { pathLength: 0, opacity: 0.15 }}
-        animate={shape.isSymbol ? { opacity: 1, scale: 1 } : { pathLength: 1, opacity: 1 }}
-        transition={{
-          duration: shape.isSymbol ? 0.25 * animScale : duration,
-          delay,
-          ease: [0.22, 1, 0.36, 1],
-        }}
-      />
+      <g key={key}>
+        {shape.fill && (
+          <motion.path
+            d={shape.d}
+            fill={shape.fill}
+            stroke="none"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            transition={{ duration: 0.4 * animScale, delay: delay + duration * 0.8 }}
+          />
+        )}
+        <motion.path
+          {...common}
+          fill="none"
+          strokeWidth={strokeWidth}
+          initial={{ pathLength: 0, opacity: 0 }}
+          animate={{ pathLength: 1, opacity: 1 }}
+          transition={{
+            pathLength: { duration, delay, ease: 'easeInOut' },
+            opacity: { duration: 0.01, delay },
+          }}
+        />
+      </g>
     );
   };
 
+  const haloText = {
+    paintOrder: 'stroke' as const,
+    stroke: PAPER,
+    strokeLinejoin: 'round' as const,
+    className: 'select-none',
+  };
+
   const renderPoint = (shape: PatternPointMarker, isActive: boolean, stepIdx: number) => {
-    const color = isActive
-      ? ACCENT_HEX[shape.accent ?? 'amber']
-      : '#64748B';
-    const textColor = isActive
-      ? shape.accent === 'indigo'
-        ? '#3730A3'
-        : '#B45309'
-      : '#475569';
+    const accent = shape.accent ?? 'amber';
+    const color = isActive ? ACCENT_HEX[accent] : '#64748B';
+    const textColor = isActive ? ACCENT_TEXT[accent] : '#475569';
     const dx = shape.labelOffset?.dx ?? 0;
     const dy = shape.labelOffset?.dy ?? -0.7;
 
@@ -181,22 +257,14 @@ export function PatternCanvas({
       <>
         {!shape.hideDot && (
           <>
-            {isActive && (
-              <circle
-                cx={shape.x}
-                cy={shape.y}
-                r={0.85}
-                fill={color}
-                opacity={0.18}
-              />
-            )}
+            {isActive && <circle cx={shape.x} cy={shape.y} r={0.8} fill={color} opacity={0.18} />}
             <circle
               cx={shape.x}
               cy={shape.y}
-              r={isActive ? 0.38 : 0.26}
+              r={isActive ? 0.34 : 0.22}
               fill={color}
               stroke="#FFFFFF"
-              strokeWidth={0.12}
+              strokeWidth={0.1}
             />
           </>
         )}
@@ -205,14 +273,11 @@ export function PatternCanvas({
             x={shape.x + dx}
             y={shape.y + dy}
             textAnchor={shape.anchor ?? 'middle'}
-            fontSize={isActive ? 1.25 : 1.05}
-            fontWeight={isActive ? 700 : 500}
+            fontSize={isActive ? 1.3 : 1.05}
+            fontWeight={isActive ? 700 : 600}
             fill={textColor}
-            className="select-none"
-            paintOrder="stroke"
-            stroke="#FAF9F6"
-            strokeWidth={0.35}
-            strokeLinejoin="round"
+            strokeWidth={0.4}
+            {...haloText}
           >
             {shape.label}
           </text>
@@ -220,9 +285,7 @@ export function PatternCanvas({
       </>
     );
 
-    if (!isActive) {
-      return <g key={`prev-${stepIdx}-${shape.id}`}>{inner}</g>;
-    }
+    if (!isActive) return <g key={`done-${stepIdx}-${shape.id}`}>{inner}</g>;
 
     return (
       <motion.g
@@ -236,21 +299,13 @@ export function PatternCanvas({
     );
   };
 
-  const renderDimension = (
-    shape: PatternDimensionLabel,
-    isActive: boolean,
-    stepIdx: number,
-  ) => {
+  const renderDimension = (shape: PatternDimensionLabel, isActive: boolean, stepIdx: number) => {
     if (!showLabels) return null;
+    if (!isActive && !shape.persist) return null;
 
-    const stroke = isActive
-      ? ACCENT_HEX[shape.accent ?? 'indigo']
-      : '#94A3B8';
-    const textFill = isActive
-      ? shape.accent === 'amber'
-        ? '#B45309'
-        : '#3730A3'
-      : '#64748B';
+    const accent = shape.accent ?? 'indigo';
+    const stroke = isActive ? ACCENT_HEX[accent] : '#94A3B8';
+    const textFill = isActive ? ACCENT_TEXT[accent] : '#64748B';
     const mx = (shape.x1 + shape.x2) / 2 + (shape.offset?.dx ?? 0);
     const my = (shape.y1 + shape.y2) / 2 + (shape.offset?.dy ?? 0);
     const isVert = shape.orientation === 'vertical';
@@ -264,8 +319,7 @@ export function PatternCanvas({
           x2={shape.x2}
           y2={shape.y2}
           stroke={stroke}
-          strokeWidth={isActive ? 0.14 : 0.11}
-          strokeDasharray={isActive ? undefined : '0.4 0.3'}
+          strokeWidth={0.12}
         />
         {(shape.showTicks ?? true) && (
           <>
@@ -275,7 +329,7 @@ export function PatternCanvas({
               x2={isVert ? shape.x1 + tick : shape.x1}
               y2={isVert ? shape.y1 : shape.y1 + tick}
               stroke={stroke}
-              strokeWidth={0.14}
+              strokeWidth={0.12}
             />
             <line
               x1={isVert ? shape.x2 - tick : shape.x2}
@@ -283,7 +337,7 @@ export function PatternCanvas({
               x2={isVert ? shape.x2 + tick : shape.x2}
               y2={isVert ? shape.y2 : shape.y2 + tick}
               stroke={stroke}
-              strokeWidth={0.14}
+              strokeWidth={0.12}
             />
           </>
         )}
@@ -292,24 +346,19 @@ export function PatternCanvas({
           y={my}
           textAnchor="middle"
           dominantBaseline="central"
-          fontSize={isActive ? 1.18 : 1.0}
-          fontWeight={isActive ? 600 : 500}
-          fontFamily="JetBrains Mono, Noto Sans TC, monospace"
+          fontSize={1.15}
+          fontWeight={600}
           fill={textFill}
-          paintOrder="stroke"
-          stroke="#FAF9F6"
-          strokeWidth={0.48}
-          strokeLinejoin="round"
-          className="select-none"
+          strokeWidth={0.5}
+          transform={isVert ? `rotate(-90 ${mx} ${my})` : undefined}
+          {...haloText}
         >
           {shape.text}
         </text>
       </g>
     );
 
-    if (!isActive) {
-      return <g key={`prev-${stepIdx}-${shape.id}`} opacity={0.75}>{inner}</g>;
-    }
+    if (!isActive) return <g key={`done-${stepIdx}-${shape.id}`}>{inner}</g>;
 
     return (
       <motion.g
@@ -325,14 +374,9 @@ export function PatternCanvas({
 
   const renderText = (shape: PatternTextAnnotation, isActive: boolean, stepIdx: number) => {
     if (!showLabels) return null;
-    const fontSizeMap = { sm: 1.05, md: 1.25, lg: 1.5 };
-    const fill = isActive
-      ? shape.accent === 'amber'
-        ? '#B45309'
-        : shape.accent === 'indigo'
-          ? '#3730A3'
-          : '#334155'
-      : '#64748B';
+    if (!isActive && !shape.persist) return null;
+    const fontSizeMap = { sm: 1.1, md: 1.3, lg: 1.7 };
+    const fill = isActive ? ACCENT_TEXT[shape.accent ?? 'slate'] : '#64748B';
 
     const node = (
       <text
@@ -340,21 +384,16 @@ export function PatternCanvas({
         y={shape.y}
         textAnchor={shape.anchor ?? 'start'}
         fontSize={fontSizeMap[shape.size ?? 'sm']}
-        fontWeight={shape.weight ?? (isActive ? 'semibold' : 'medium')}
+        fontWeight={shape.weight === 'bold' ? 700 : shape.weight === 'semibold' ? 600 : 500}
         fill={fill}
-        paintOrder="stroke"
-        stroke="#FAF9F6"
         strokeWidth={0.4}
-        strokeLinejoin="round"
-        className="select-none"
+        {...haloText}
       >
         {shape.text}
       </text>
     );
 
-    if (!isActive) {
-      return <g key={`prev-${stepIdx}-${shape.id}`}>{node}</g>;
-    }
+    if (!isActive) return <g key={`done-${stepIdx}-${shape.id}`}>{node}</g>;
 
     return (
       <motion.g
@@ -382,86 +421,63 @@ export function PatternCanvas({
   };
 
   const currentStep = steps[currentStepIndex];
+  const isLast = currentStepIndex === steps.length - 1;
+  const toggleClass = (on: boolean) =>
+    `inline-flex h-8 items-center gap-1 rounded-md border px-2 text-xs font-medium transition-colors ${
+      on
+        ? 'border-indigo-200 bg-indigo-50 text-indigo-700'
+        : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-50'
+    }`;
 
   return (
-    <div className="flex flex-col overflow-hidden rounded-xl border border-slate-200/90 bg-white shadow-xs">
-      {/* 畫布頂部工具列 */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 bg-slate-50/70 px-3.5 py-2">
-        <div className="flex items-center gap-2">
-          <span className="inline-flex items-center rounded-md bg-indigo-600 px-2 py-0.5 font-mono text-[11px] font-semibold text-white">
-            步驟 {currentStep.stepNumber} / {steps.length}
+    <section
+      aria-label="製圖動畫播放器"
+      className="flex min-w-0 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs"
+    >
+      {/* 畫布 */}
+      <div className="relative bg-[#FAF9F6]">
+        <div className="pointer-events-none absolute top-2 left-2.5 z-10 flex items-center gap-1.5">
+          <span className="rounded-md bg-indigo-600 px-2 py-0.5 font-mono text-[11px] font-semibold text-white">
+            {currentStep.stepNumber} / {steps.length}
           </span>
-          <span className="truncate text-xs font-semibold text-slate-800">
-            {currentStep.title}
+          <span className="hidden rounded bg-white/85 px-1.5 py-0.5 text-[10px] text-slate-500 sm:inline">
+            {draft.unitLabel}
           </span>
         </div>
 
-        <div className="flex items-center gap-1.5">
-          {/* 輔助圖例（精簡顯示） */}
-          <div className="mr-2 hidden items-center gap-2.5 text-[10px] text-slate-500 xl:flex">
-            <span className="flex items-center gap-1">
-              <span className="inline-block h-0.5 w-3 border-t border-dashed border-slate-400" />
-              基準線
-            </span>
-            <span className="flex items-center gap-1">
-              <span className="inline-block h-0.5 w-3 bg-slate-800" />
-              已完成
-            </span>
-            <span className="flex items-center gap-1">
-              <span className="inline-block h-0.5 w-3 bg-indigo-600" />
-              當前步驟
-            </span>
-            <span className="flex items-center gap-1">
-              <span className="inline-block h-0.5 w-3 bg-amber-600" />
-              關鍵標註
-            </span>
-          </div>
-
+        <div className="absolute top-2 right-2.5 z-10 flex items-center gap-1.5">
           <button
             type="button"
             onClick={onToggleGrid}
-            className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors ${
-              showGrid
-                ? 'border-indigo-200 bg-indigo-50 text-indigo-700'
-                : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-50'
-            }`}
+            aria-pressed={showGrid}
+            className={toggleClass(showGrid)}
           >
             <Grid3x3 className="h-3.5 w-3.5" />
-            網格
+            <span className="hidden sm:inline">方格</span>
           </button>
           <button
             type="button"
             onClick={onToggleLabels}
-            className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors ${
-              showLabels
-                ? 'border-indigo-200 bg-indigo-50 text-indigo-700'
-                : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-50'
-            }`}
+            aria-pressed={showLabels}
+            className={toggleClass(showLabels)}
           >
             <Tag className="h-3.5 w-3.5" />
-            標籤
+            <span className="hidden sm:inline">標註</span>
           </button>
         </div>
-      </div>
-
-      {/* 米白打版方格紙 SVG 區域 */}
-      <div className="relative flex min-h-[420px] flex-1 items-center justify-center bg-[#FAF9F6] p-2 sm:p-4">
-        <span className="pointer-events-none absolute top-2.5 left-3.5 rounded bg-white/80 px-1.5 py-0.5 font-mono text-[10px] text-slate-400 backdrop-blur-[1px]">
-          {draft.unitLabel}
-        </span>
 
         <svg
           viewBox={vbString}
-          className="h-full max-h-[560px] w-full"
+          className="block max-h-[clamp(280px,60vh,680px)] w-full"
+          style={{ aspectRatio: `${viewBox.width} / ${viewBox.height}` }}
           preserveAspectRatio="xMidYMid meet"
           role="img"
-          aria-label={`新文化式打版步驟 ${currentStep.stepNumber}：${currentStep.title}`}
+          aria-label={`步驟 ${currentStep.stepNumber}：${currentStep.title}`}
         >
-          {/* 方格紙背景網格 */}
           {showGrid && (
             <g className="pointer-events-none" aria-hidden="true">
               {gridLines.xs.map((x) => {
-                const isMajor = x % 5 === 0;
+                const major = x % 5 === 0;
                 return (
                   <line
                     key={`gx-${x}`}
@@ -469,13 +485,13 @@ export function PatternCanvas({
                     y1={gridLines.startY}
                     x2={x}
                     y2={gridLines.endY}
-                    stroke={isMajor ? '#E2E0D8' : '#EFEDE6'}
-                    strokeWidth={isMajor ? 0.12 : 0.06}
+                    stroke={major ? '#E0DDD3' : '#ECEAE2'}
+                    strokeWidth={major ? 0.1 : 0.05}
                   />
                 );
               })}
               {gridLines.ys.map((y) => {
-                const isMajor = y % 5 === 0;
+                const major = y % 5 === 0;
                 return (
                   <line
                     key={`gy-${y}`}
@@ -483,118 +499,147 @@ export function PatternCanvas({
                     y1={y}
                     x2={gridLines.endX}
                     y2={y}
-                    stroke={isMajor ? '#E2E0D8' : '#EFEDE6'}
-                    strokeWidth={isMajor ? 0.12 : 0.06}
+                    stroke={major ? '#E0DDD3' : '#ECEAE2'}
+                    strokeWidth={major ? 0.1 : 0.05}
                   />
                 );
               })}
             </g>
           )}
 
-          {/* 先繪製前序已完成步驟（穩定深灰/淡灰） */}
           {steps.slice(0, currentStepIndex).map((step, sIdx) => (
             <g key={`layer-done-${step.id}`}>
               {step.shapes.map((shape) => renderShape(shape, false, sIdx))}
             </g>
           ))}
 
-          {/* 再繪製當前高亮步驟（Framer Motion 動態繪線） */}
           <g key={`layer-active-${currentStep.id}`}>
-            {currentStep.shapes.map((shape) =>
-              renderShape(shape, true, currentStepIndex),
-            )}
+            {currentStep.shapes.map((shape) => renderShape(shape, true, currentStepIndex))}
           </g>
         </svg>
       </div>
 
-      {/* 底部播放控制列 */}
-      <div className="border-t border-slate-200/80 bg-white px-3.5 py-2.5">
-        {/* 步驟快速跳轉點條 */}
-        <div className="mb-2.5 flex items-center gap-1">
-          {steps.map((step, idx) => {
-            const active = idx === currentStepIndex;
-            const passed = idx < currentStepIndex;
-            return (
-              <button
-                key={step.id}
-                type="button"
-                onClick={() => onSelectStep(idx)}
-                title={`步驟 ${step.stepNumber}：${step.title}`}
-                className="group flex flex-1 flex-col items-center gap-1 py-0.5"
+      {/* 字幕：這一步要做什麼 */}
+      <div className="border-t border-slate-200 bg-slate-900 px-4 py-3 text-slate-100" aria-live="polite">
+        <h3 className="text-sm font-semibold text-white">
+          <span className="mr-1.5 font-mono text-amber-400">{currentStep.stepNumber}.</span>
+          {currentStep.title}
+        </h3>
+        <p className="mt-1 text-[13px] leading-relaxed text-slate-300">{currentStep.action}</p>
+      </div>
+
+      {/* 進度列 */}
+      <div className="flex gap-1 px-3 pt-3" role="tablist" aria-label="步驟">
+        {steps.map((step, idx) => {
+          const active = idx === currentStepIndex;
+          const passed = idx < currentStepIndex;
+          return (
+            <button
+              key={step.id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              aria-label={`步驟 ${step.stepNumber}：${step.title}`}
+              title={`${step.stepNumber}. ${step.title}`}
+              onClick={() => onSelectStep(idx)}
+              className="group flex h-6 min-w-0 flex-1 items-center"
+            >
+              <span
+                className={`relative h-1.5 w-full overflow-hidden rounded-full transition-colors ${
+                  passed ? 'bg-indigo-600' : 'bg-slate-200 group-hover:bg-slate-300'
+                }`}
               >
-                <span
-                  className={`h-1.5 w-full rounded-full transition-all ${
-                    active
-                      ? 'bg-indigo-600'
-                      : passed
-                        ? 'bg-slate-400 group-hover:bg-indigo-400'
-                        : 'bg-slate-200 group-hover:bg-slate-300'
-                  }`}
-                />
-              </button>
-            );
-          })}
+                {active && (
+                  <motion.span
+                    key={`${playSeed}-${idx}-${isPlaying}`}
+                    className="absolute inset-y-0 left-0 rounded-full bg-indigo-600"
+                    initial={{ width: isPlaying ? '0%' : '100%' }}
+                    animate={{ width: '100%' }}
+                    transition={{
+                      duration: isPlaying ? stepPlaySeconds(step) * animScale : 0,
+                      ease: 'linear',
+                    }}
+                  />
+                )}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* 播放控制 */}
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-3 pt-1 pb-3">
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={onPrevStep}
+            disabled={currentStepIndex === 0}
+            aria-label="上一步"
+            className="inline-flex h-9 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            <ChevronLeft className="h-4 w-4" />
+            <span className="hidden sm:inline">上一步</span>
+          </button>
+          <button
+            type="button"
+            onClick={onTogglePlay}
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-indigo-700"
+          >
+            {isPlaying ? (
+              <>
+                <Pause className="h-4 w-4" />
+                暫停
+              </>
+            ) : (
+              <>
+                <Play className="h-4 w-4" />
+                {isLast ? '重看一次' : '播放'}
+              </>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={onNextStep}
+            disabled={isLast}
+            aria-label="下一步"
+            className="inline-flex h-9 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            <span className="hidden sm:inline">下一步</span>
+            <ChevronRight className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            onClick={onReplay}
+            aria-label="從頭播放"
+            title="從頭播放"
+            className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+          >
+            <RotateCcw className="h-4 w-4" />
+          </button>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5">
+          {narrateSupported && (
             <button
               type="button"
-              onClick={onReplay}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-              title="重頭播放"
+              onClick={onToggleNarrate}
+              aria-pressed={narrate}
+              className={toggleClass(narrate)}
+              title="用語音唸出每一步的說明"
             >
-              <RotateCcw className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">重頭播放</span>
+              {narrate ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
+              朗讀
             </button>
-            <button
-              type="button"
-              onClick={onPrevStep}
-              disabled={currentStepIndex === 0}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              <ChevronLeft className="h-3.5 w-3.5" />
-              上一步
-            </button>
-            <button
-              type="button"
-              onClick={onTogglePlay}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-indigo-700"
-            >
-              {isPlaying ? (
-                <>
-                  <Pause className="h-3.5 w-3.5" />
-                  暫停
-                </>
-              ) : (
-                <>
-                  <Play className="h-3.5 w-3.5" />
-                  自動播放
-                </>
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={onNextStep}
-              disabled={currentStepIndex === steps.length - 1}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              下一步
-              <ChevronRight className="h-3.5 w-3.5" />
-            </button>
-          </div>
-
-          <div className="flex items-center gap-1">
-            <span className="mr-1 text-[11px] text-slate-400">速度</span>
+          )}
+          <div className="flex items-center rounded-md border border-slate-200 p-0.5" role="group" aria-label="播放速度">
             {SPEEDS.map((s) => (
               <button
                 key={s}
                 type="button"
                 onClick={() => onChangeSpeed(s)}
-                className={`rounded-md px-2 py-1 font-mono text-[11px] font-medium transition-colors ${
-                  speed === s
-                    ? 'bg-slate-900 text-white'
-                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                aria-pressed={speed === s}
+                className={`h-7 rounded px-1.5 font-mono text-[11px] font-medium transition-colors ${
+                  speed === s ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
                 }`}
               >
                 {s}x
@@ -603,6 +648,6 @@ export function PatternCanvas({
           </div>
         </div>
       </div>
-    </div>
+    </section>
   );
 }
